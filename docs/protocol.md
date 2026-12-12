@@ -1,5 +1,9 @@
 # KuizuHub — Hợp đồng TCP NDJSON
 
+Đường chạy hiện tại: [C client → C gateway → Python backend → SQLite](architecture.md).
+Wire format TCP và tên API bên dưới được giữ nguyên qua refactor. Framing 4 byte
+chỉ dùng trong pipe nội bộ, không xuất hiện trên TCP.
+
 ## Transport
 
 Server mặc định bind tại `0.0.0.0:5050`. TCP là byte stream, vì vậy mỗi connection phải giữ buffer riêng. Một message là **một JSON object UTF-8 kết thúc bằng đúng một `\n`**. Giới hạn request là 64 KiB. Response có thể dài đến 8 MiB để chứa đề thi và phần xem lại. Không dùng binary header, opcode, hoặc giả định một lần `recv()` tương ứng một message.
@@ -46,7 +50,7 @@ Nếu không thể đọc `request_id`, response lỗi dùng `"request_id": null
 
 ---
 
-## Request ở Phase 0 & Phase 1 (Core & Auth — Người 1)
+## Request ở Phase 0 & Phase 1 (Core & Auth — Sơn)
 
 ### 1. `PING`
 
@@ -290,7 +294,7 @@ hạn là lifecycle riêng, không thuộc request này.
 
 ---
 
-## Request Phase 1 — Ngân hàng câu hỏi (Người 3)
+## Request Phase 1 — Ngân hàng câu hỏi (Vương)
 
 Các request trong phần này đều yêu cầu `token` hợp lệ của tài khoản có `role: "ADMIN"`. Các vai trò khác nhận `FORBIDDEN`. Chỉ API quản trị này trả về đáp án đúng; không dùng nó cho luồng thí sinh làm bài.
 
@@ -472,7 +476,7 @@ thang 10.
 
 ---
 
-## Request Phase 2–3 — phòng thi, kết quả và analytics (Người 3)
+## Request Phase 2–3 — phòng thi và kết quả (Bảo), GUI và analytics (Vương), hồ sơ (Sơn)
 
 ### `GET_ROOM_LOBBY`
 
@@ -503,9 +507,9 @@ Kết quả chỉ công bố khi room ở `ENDED`.
   đúng/sai. Dữ liệu này tuyệt đối không xuất hiện trước `ENDED`.
 - User ngoài room nhận `FORBIDDEN`; room chưa kết thúc nhận `CONFLICT`.
 
-Response có cờ `results_truncated`/`review_truncated` khi response sẽ vượt giới
-hạn NDJSON 64 KiB; client phải báo rõ cho người dùng thay vì coi dữ liệu local là
-đầy đủ.
+Response có cờ `results_truncated`/`review_truncated`. Sau refactor, giới hạn
+response là 8 MiB; backend trả `INTERNAL_ERROR` nếu dữ liệu vượt giới hạn này.
+Hai cờ hiện là `false` khi trả đủ dữ liệu.
 
 ### `GET_LEADERBOARD`
 
@@ -572,7 +576,7 @@ gửi request JSON này. Xuất CSV lấy toàn bộ trang `LIST_QUESTIONS` theo
 
 ---
 
-## Request Phase 2 — Reliability & Reconnect (Người 1)
+## Request Phase 2 — Reliability & Reconnect (Sơn)
 
 ### `GET_MY_ACTIVE_EXAM`
 

@@ -2,7 +2,7 @@
 
 ## 1. Mục tiêu và nguyên tắc chốt
 
-Xây dựng ứng dụng thi trắc nghiệm chạy trên Ubuntu 24.04. Server viết bằng C, dùng TCP socket thật và cho phép nhiều client cùng kết nối. Client là ứng dụng desktop Python + PySide6, giao tiếp trực tiếp với server qua TCP. Dữ liệu lưu bằng SQLite.
+Xây dựng ứng dụng thi trắc nghiệm chạy trên Ubuntu 24.04. C đảm nhiệm toàn bộ lập trình mạng: server mở TCP socket, phục vụ nhiều client, quản lý kết nối và truyền nhận NDJSON; thư viện C phía client kết nối, gửi/nhận và kết nối lại. Backend Python xử lý JSON, tài khoản, phân quyền, phòng thi, chấm điểm, luyện tập, thống kê, timer và SQLite. Client là ứng dụng desktop Python + PySide6. Dự án vẫn đang triển khai; các phase và checklist bên dưới là kế hoạch công việc, không phải xác nhận đã hoàn thành.
 
 **Không dùng browser/Vue kết nối TCP trực tiếp.** Browser không mở được raw TCP socket; nếu chọn web sẽ phải thêm WebSocket gateway và làm tăng độ phức tạp. Chỉ đổi sang web khi cả nhóm chủ động muốn làm Node gateway riêng.
 
@@ -20,11 +20,13 @@ Mục tiêu demo cuối cùng:
 
 | Thành phần | Lựa chọn | Lý do |
 |---|---|---|
-| Server | C99, POSIX TCP socket, `pthread` | Đáp ứng đúng trọng tâm Lập trình mạng |
+| Mạng phía server | C99, TCP socket, luồng phục vụ nhiều client | Gateway quản lý kết nối, framing và truyền nhận |
+| Mạng phía client | Thư viện C dùng qua `ctypes` | Kết nối, gửi/nhận và reconnect bằng C |
+| Backend | Python 3, thư viện chuẩn | JSON, nghiệp vụ, timer, xác thực và SQLite |
 | Giao thức | NDJSON qua TCP | Dễ debug, giải quyết rõ xử lý truyền dòng |
 | Lưu trữ | SQLite3 | Một file DB, gọn cho demo nhiều client |
-| JSON phía C | cJSON được đặt trong `server/third_party/` | Không phụ thuộc runtime bên ngoài |
-| Password | PBKDF2-HMAC-SHA256 qua OpenSSL | Không lưu mật khẩu dạng rõ |
+| JSON | `json` phía Python | Gateway C chỉ chuyển tiếp dòng NDJSON |
+| Password | PBKDF2-HMAC-SHA256 qua `hashlib` Python | Không lưu mật khẩu dạng rõ |
 | Client GUI | Python 3 + PySide6 + matplotlib | Desktop TCP client trực tiếp, đủ GUI và biểu đồ |
 | Kiểm thử | `pytest` cho client, shell/Python integration tests | Lặp lại được khi demo/chấm |
 
@@ -32,9 +34,9 @@ Các gói Ubuntu cần ghi trong README:
 
 ```bash
 sudo apt update
-sudo apt install -y build-essential libsqlite3-dev libssl-dev python3 python3-venv
-python3 -m venv client/.venv
-client/.venv/bin/pip install -r client/requirements.txt
+sudo apt install -y build-essential python3 python3-venv
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
 ```
 
 ## 3. Quy ước làm việc bắt buộc
@@ -43,9 +45,11 @@ client/.venv/bin/pip install -r client/requirements.txt
 
 | Người | Nhánh chính | Chỉ sở hữu chính |
 |---|---|---|
-| Người 1 | `feature/server-core-auth` | `server/src/core`, `server/src/auth`, `server/src/protocol`, `server/src/log` |
-| Người 2 | `feature/exam-room-flow` | `server/src/room`, `server/src/exam`, `server/src/practice` |
-| Người 3 | `feature/gui-question-analytics` | toàn bộ `client/`, `server/src/question`, `server/src/history` |
+| Sơn | `feature/server-core-auth` | `server/src/gateway.c`, `client/native/transport.c`, `server/backend/{app,auth,common,worker}.py` (phần mạng, phiên, quyền và tích hợp) |
+| Bảo | `feature/exam-room-flow` | `server/backend/{rooms,practice}.py` (phòng thi, bài thi và luyện tập) |
+| Vương | `feature/gui-question-analytics` | `client/app/`, `server/backend/{questions,history}.py` (GUI, câu hỏi, lịch sử và thống kê) |
+
+`server/backend/database.py`, migrations, `server/Makefile`, `docs/protocol.md` và test tích hợp là phần dùng chung; người sửa phải phối hợp với chủ tính năng liên quan. Phân công theo chức năng dưới đây tiếp tục có hiệu lực dù đường dẫn triển khai đã thay đổi.
 
 - Không sửa file thuộc người khác nếu chưa thống nhất qua issue/nhóm chat.
 - Mỗi Pull Request phải có: mô tả, cách chạy, ảnh hoặc log test, và danh sách request protocol đã thêm/sửa.
@@ -54,7 +58,7 @@ client/.venv/bin/pip install -r client/requirements.txt
 
 ### 3.2 Quy tắc server authoritative
 
-- Client chỉ hiển thị; server quyết định thời gian, quyền, trạng thái phòng và điểm.
+- Client chỉ hiển thị; backend Python phía server quyết định thời gian, quyền, trạng thái phòng và điểm.
 - Server tuyệt đối không gửi `correct_option_id` trước khi attempt đã kết thúc.
 - Một request không hợp lệ luôn có response JSON lỗi, không làm server crash.
 - Mọi thay đổi trạng thái quan trọng phải được ghi `activity_logs`.
@@ -76,33 +80,30 @@ Không được giả định một lần `recv()` nhận đúng một bản tin
 5. Từ chối dòng dài hơn 64 KB và JSON sai định dạng.
 6. Dùng `send_all()` để gửi đủ toàn bộ response.
 
-## 4. Cấu trúc thư mục đích
+## 4. Cấu trúc thư mục hiện tại và đích triển khai
 
 ```text
-online-exam/
+KuizuHub/
 ├── server/
-│   ├── include/
-│   ├── src/
-│   │   ├── main.c
-│   │   ├── core/                 # Người 1
-│   │   ├── protocol/             # Người 1
-│   │   ├── auth/                 # Người 1
-│   │   ├── log/                  # Người 1
-│   │   ├── room/                 # Người 2
-│   │   ├── exam/                 # Người 2
-│   │   ├── practice/             # Người 2
-│   │   ├── question/             # Người 3
-│   │   └── history/              # Người 3
+│   ├── src/gateway.c              # Sơn: TCP server, kết nối, NDJSON, IPC
+│   ├── backend/
+│   │   ├── app.py                 # Sơn: dispatcher
+│   │   ├── auth.py                # Sơn: tài khoản, phiên, quyền
+│   │   ├── common.py              # Sơn: response và tiện ích chung
+│   │   ├── worker.py              # Sơn: IPC và phối hợp timer
+│   │   ├── database.py            # dùng chung: SQLite và migration
+│   │   ├── rooms.py               # Bảo: phòng thi, bài thi, scoring
+│   │   ├── practice.py            # Bảo: luyện tập
+│   │   ├── questions.py           # Vương: ngân hàng câu hỏi
+│   │   └── history.py             # Vương: lịch sử, thống kê
 │   ├── migrations/
 │   ├── seed/questions.json
 │   ├── tests/
 │   └── Makefile
 ├── client/
-│   ├── app.py
-│   ├── network/
-│   ├── models/
-│   ├── views/
-│   ├── widgets/
+│   ├── native/transport.c         # Sơn: TCP client, framing, reconnect
+│   ├── app/services/network_client.py  # wrapper ctypes
+│   ├── app/ui/                  # Vương: các màn hình PySide6
 │   ├── tests/
 │   └── requirements.txt
 ├── docs/
@@ -112,8 +113,10 @@ online-exam/
 │   └── test-plan.md
 ├── scripts/
 │   ├── init_db.sh
+│   ├── reset_demo.sh
 │   └── run_three_clients.sh
 ├── README.md
+├── PLAN.md
 └── .gitignore
 ```
 
@@ -123,9 +126,9 @@ Phần bắt buộc trong rubric có 28 điểm tối đa. Nhóm chủ động l
 
 | Người | Hạng mục rubric bắt buộc | Điểm bắt buộc | Gói nâng cao đề xuất | Điểm nâng cao | Tổng mục tiêu |
 |---|---|---:|---|---:|---:|
-| 1 – Core & Security | Truyền dòng 1; socket server 2; đăng ký 2; đăng nhập/phiên 2; access control 1; log 1 | 9 | Reliability & security: rate limit, validate payload, reconnect bằng token, test đồng thời 10 client | 3 | **12** |
-| 2 – Exam Flow | Luyện tập 1; tạo phòng 2; list phòng 1; vào phòng 2; bắt đầu 1; đổi đáp án 1; nộp/chấm 2; kết quả phòng 1 | 11 | Push sự kiện realtime phòng chờ/bắt đầu/kết thúc | 1 | **12** |
-| 3 – Questions & GUI | Phân loại câu hỏi 3; lưu lịch sử + biểu đồ 2; GUI 3 | 8 | CRUD ngân hàng câu hỏi + import/export CSV (2); leaderboard, hồ sơ và thành tích (2) | 4 | **12** |
+| Sơn – Core & Security | Truyền dòng 1; socket server 2; đăng ký 2; đăng nhập/phiên 2; access control 1; log 1 | 9 | Reliability & security: rate limit, validate payload, reconnect bằng token, test đồng thời 10 client | 3 | **12** |
+| Bảo – Exam Flow | Luyện tập 1; tạo phòng 2; list phòng 1; vào phòng 2; bắt đầu 1; đổi đáp án 1; nộp/chấm 2; kết quả phòng 1 | 11 | Push sự kiện realtime phòng chờ/bắt đầu/kết thúc | 1 | **12** |
+| Vương – Questions & GUI | Phân loại câu hỏi 3; lưu lịch sử + biểu đồ 2; GUI 3 | 8 | CRUD ngân hàng câu hỏi + import/export CSV (2); leaderboard, hồ sơ và thành tích (2) | 4 | **12** |
 
 > Không tính điểm bằng số lượng file. Mỗi người phải demo được luồng chức năng của mình trên build tích hợp cuối.
 
@@ -189,13 +192,13 @@ Response lỗi:
 
 | Request | Owner | Điều kiện chính |
 |---|---|---|
-| `REGISTER`, `LOGIN`, `LOGOUT` | Người 1 | password policy, không trả hash/token log |
-| `LIST_ROOMS`, `GET_MY_PROFILE` | Người 1 | token hợp lệ |
-| `CREATE_ROOM`, `JOIN_ROOM`, `START_ROOM`, `END_ROOM` | Người 2 | role + room state + owner |
-| `GET_EXAM`, `SAVE_ANSWER`, `SUBMIT_EXAM`, `GET_ROOM_RESULTS` | Người 2 | participant/owner đúng room |
-| `START_PRACTICE`, `SAVE_PRACTICE_ANSWER`, `SUBMIT_PRACTICE` | Người 2 | user đã đăng nhập |
-| `LIST_QUESTIONS`, `CREATE_QUESTION`, `UPDATE_QUESTION`, `IMPORT_QUESTIONS` | Người 3 | chỉ `ADMIN` hoặc quyền được quy định |
-| `GET_MY_HISTORY`, `GET_MY_STATS`, `GET_LEADERBOARD` | Người 3 | chỉ dữ liệu người dùng có quyền xem |
+| `REGISTER`, `LOGIN`, `LOGOUT` | Sơn | password policy, không trả hash/token log |
+| `LIST_ROOMS`, `GET_MY_PROFILE` | Sơn | token hợp lệ |
+| `CREATE_ROOM`, `JOIN_ROOM`, `START_ROOM`, `END_ROOM` | Bảo | role + room state + owner |
+| `GET_EXAM`, `SAVE_ANSWER`, `SUBMIT_EXAM`, `GET_ROOM_RESULTS` | Bảo | participant/owner đúng room |
+| `START_PRACTICE`, `SAVE_PRACTICE_ANSWER`, `SUBMIT_PRACTICE` | Bảo | user đã đăng nhập |
+| `LIST_QUESTIONS`, `CREATE_QUESTION`, `UPDATE_QUESTION`, `IMPORT_QUESTIONS` | Vương | chỉ `ADMIN` hoặc quyền được quy định |
+| `GET_MY_HISTORY`, `GET_MY_STATS`, `GET_LEADERBOARD` | Vương | chỉ dữ liệu người dùng có quyền xem |
 
 Server event không có `request_id`:
 
@@ -207,13 +210,25 @@ Các event bắt buộc: `EVENT_PARTICIPANT_JOINED`, `EVENT_ROOM_STARTED`, `EVEN
 
 ## 8. Kế hoạch theo phase
 
+### Tiến độ hiện tại (đối chiếu mã nguồn ngày 12/12/2026)
+
+Phase dưới đây là **phase chính theo gói việc mỗi người sở hữu**, không phải tỷ lệ hoàn thành toàn dự án. Hỗ trợ tích hợp cho phase của thành viên khác vẫn được ghi ở cột việc còn mở. Việc nghiệm thu chung của Phase 0 trên Ubuntu và Phase 4 vẫn đang mở cho cả nhóm. Không đánh dấu các checklist demo khi chưa có buổi demo thật.
+
+| Thành viên | Phase hiện tại | Bằng chứng đã có | Việc còn mở trước khi đóng phase |
+|---|---|---|---|
+| **Sơn** | **Phase 4 – kiểm thử, đóng gói, rehearsal** | Gateway và client transport C; xác thực/phiên, rate limit, reconnect, log; test framing và 15 client đồng thời. | Hỗ trợ Bảo phần mạng push event của Phase 2; ổn định bộ test đầy đủ, build/demo Ubuntu và LAN. |
+| **Bảo** | **Phase 2 – phòng thi và giao diện thi** | `rooms.py`, `practice.py`, timer tự nộp và test tạo/join/start, snapshot, autosave, chấm điểm. | Phối hợp Sơn và Vương hoàn thành/kiểm thử push `EVENT_PARTICIPANT_JOINED`, `EVENT_ROOM_STARTED`, `EVENT_ROOM_ENDED`, `EVENT_EXAM_AUTO_SUBMITTED` đã cam kết ở mục 7; sau đó nghiệm thu Phase 3–4. |
+| **Vương** | **Phase 3 – lịch sử, biểu đồ và nâng cao** | GUI TCP thật, ngân hàng câu hỏi, import/export CSV, lịch sử, biểu đồ, leaderboard và cập nhật hồ sơ đã có mã. | Hoàn thiện hiển thị thành tích trong hồ sơ theo đầu việc Phase 3; sau đó kiểm thử GUI và diễn tập Phase 4. |
+
+Kiểm tra trên Windows lần này: 8/8 test client đạt. Lần đầu chạy toàn bộ 41 test server có 4 lỗi trong `test_phase1_questions.py` khi chưa thấy bảng `schema_migrations`; chạy riêng file đó đạt 4/4, chạy lại toàn bộ đạt 41/41. Kết quả chưa ổn định giữa hai lần chạy nên cần điều tra điều kiện khởi động/migration trước khi coi Phase 4 hoàn tất. Chưa có bằng chứng chạy trực tiếp trên Ubuntu hoặc demo ba client/LAN trong lần đối chiếu này.
+
 ## Phase 0 – Chốt hợp đồng và khởi tạo
 
 **Cả ba người cùng làm, không tính điểm riêng.**
 
 - Tạo repository, `.gitignore`, README ban đầu, `docs/protocol.md`, `docs/database.md`.
 - Chốt port mặc định `5050`, địa chỉ bind `0.0.0.0`, DB `server/data/exam.db`.
-- Tạo Makefile có ít nhất `make`, `make run`, `make test`, `make clean`.
+- Tạo Makefile có ít nhất `make`, `make run`, `make test`, `make clean`; build C gateway và thư viện mạng C phía client, khởi động Python worker cùng gateway.
 - Tạo migration `001_initial.sql` và seed ít nhất 30 câu: tối thiểu 3 topic, mỗi topic có easy/medium/hard.
 - Định nghĩa response error chuẩn: `BAD_REQUEST`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `CONFLICT`, `INTERNAL_ERROR`.
 
@@ -221,17 +236,17 @@ Các event bắt buộc: `EVENT_PARTICIPANT_JOINED`, `EVENT_ROOM_STARTED`, `EVEN
 
 ## Phase 1 – Nền tảng song song
 
-### Người 1: Server core, protocol, auth
+### Sơn: Server core, protocol, auth
 
-- Viết `server_socket.c`: `SO_REUSEADDR`, bind, listen, accept.
+- Viết `server/src/gateway.c`: `SO_REUSEADDR`, bind, listen, accept; phục vụ nhiều client đồng thời và quản lý timeout/đóng kết nối.
 - Mỗi client có buffer nhận riêng; không dùng buffer toàn cục.
-- Viết `connection_read_lines()` và `send_all()`.
-- Viết dispatcher `handle_message(connection, json)` theo trường `type`.
-- Đăng ký: validate username 3–32 ký tự, password tối thiểu 8 ký tự; username unique.
-- Đăng nhập: PBKDF2 hash, sinh random token, chỉ lưu hash token trong DB.
-- Session có hạn dùng; `LOGOUT` revoke session.
-- Middleware `require_session()` và `require_room_owner()`.
-- Log hoạt động vào DB và `server/logs/server.log`; cấm log password/token.
+- Cài đặt tách dòng NDJSON, `send_all()` và chuyển request/response giữa gateway C với `server/backend/worker.py` qua IPC; C không parse JSON nghiệp vụ.
+- Viết `client/native/transport.c` để mở TCP, gửi/nhận đủ dòng và hỗ trợ kết nối lại; Python GUI gọi qua `ctypes`.
+- Viết dispatcher trong `server/backend/app.py` theo trường `type`.
+- Trong `server/backend/auth.py`, đăng ký: validate username 3–32 ký tự, password tối thiểu 8 ký tự; username unique.
+- Đăng nhập: PBKDF2 hash bằng Python, sinh random token, chỉ lưu hash token trong DB.
+- Session có hạn dùng; `LOGOUT` revoke session; kiểm tra phiên và quyền owner ở backend Python.
+- Log hoạt động vào DB và log server theo cấu hình; cấm log password/token.
 
 **Acceptance tests:**
 
@@ -244,9 +259,9 @@ LIST_ROOMS không token bị UNAUTHORIZED
 payload > 64 KB bị BAD_REQUEST, server tiếp tục phục vụ client khác
 ```
 
-### Người 2: Engine luyện tập
+### Bảo: Engine luyện tập
 
-- Implement chọn câu theo `topic`, `difficulty`, `question_count`.
+- Implement chọn câu theo `topic`, `difficulty`, `question_count` trong `server/backend/practice.py`.
 - Nếu không đủ câu theo cấu hình: trả `CONFLICT` kèm số câu khả dụng, không tự giảm số lượng.
 - `START_PRACTICE` tạo attempt riêng, trả câu hỏi và options nhưng không trả đáp án đúng.
 - `SAVE_PRACTICE_ANSWER` là UPSERT; gọi lại cùng câu sẽ thay đáp án cũ.
@@ -254,9 +269,9 @@ payload > 64 KB bị BAD_REQUEST, server tiếp tục phục vụ client khác
 
 **Acceptance tests:** bắt đầu bài 10 câu, sửa một đáp án, nộp; điểm thay đổi đúng và lịch sử chỉ có một attempt.
 
-### Người 3: Ngân hàng câu hỏi và khung GUI
+### Vương: Ngân hàng câu hỏi và khung GUI
 
-- Viết repository/service CRUD questions và import seed JSON.
+- Viết CRUD questions trong `server/backend/questions.py` và import seed JSON bằng Python.
 - Mỗi question bắt buộc có 4 options, chính xác một `correct_option_id`, topic, difficulty.
 - Client tạo `TcpClient` chạy network I/O ở worker thread để GUI không bị treo.
 - Tạo màn: Login/Register, Dashboard shell, thông báo lỗi/toast, widget loading.
@@ -267,7 +282,7 @@ payload > 64 KB bị BAD_REQUEST, server tiếp tục phục vụ client khác
 
 ## Phase 2 – Phòng thi và giao diện thi
 
-### Người 2: Room lifecycle và scoring
+### Bảo: Room lifecycle và scoring
 
 - `CREATE_ROOM`: tên, duration, rule topic/difficulty/quantity; trạng thái `WAITING`.
 - `LIST_ROOMS`: trả `id`, `name`, `owner_name`, `status`, participant count, duration.
@@ -276,7 +291,8 @@ payload > 64 KB bị BAD_REQUEST, server tiếp tục phục vụ client khác
 - `GET_EXAM`: chỉ participant room `RUNNING`; trả snapshots không có đáp án đúng.
 - `SAVE_ANSWER`: chỉ room `RUNNING`, before `ended_at`, UPSERT đáp án.
 - `SUBMIT_EXAM`: transaction lock attempt, chấm từ snapshot, set `SUBMITTED`; phải idempotent.
-- Timer worker chạy mỗi giây hoặc mỗi 2 giây: tìm room quá `ended_at`, auto-submit tất cả chưa nộp, set `ENDED`.
+- Trong `server/backend/rooms.py`, xử lý room quá `ended_at`, auto-submit tất cả chưa nộp, set `ENDED`; `server/backend/worker.py` gọi định kỳ để timer hoạt động cả khi không có client gửi request.
+- Phối hợp Sơn triển khai phần phát và truyền push event qua C gateway; Bảo xác định sự kiện từ vòng đời phòng/attempt, Vương xử lý sự kiện trên GUI.
 
 **Acceptance tests:**
 
@@ -289,8 +305,8 @@ SUBMIT_EXAM lần hai trả cùng kết quả, không chấm/lưu lần hai
 Timer tự chấm người không nộp
 ```
 
-### Người 3: Các màn thi và kết quả
-- `GET_ROOM_RESULTS`: owner xem toàn bộ; student chỉ xem kết quả của chính mình sau `ENDED`.
+### Vương: Các màn thi và kết quả
+- Phối hợp với Bảo về `GET_ROOM_RESULTS`: owner xem toàn bộ; student chỉ xem kết quả của chính mình sau `ENDED`.
 - Room list có badge `Chưa bắt đầu / Đang diễn ra / Đã kết thúc`.
 - Form tạo phòng có validation đúng rule câu hỏi.
 - Waiting room hiển thị người đã vào; nút Start chỉ hiện cho owner.
@@ -300,17 +316,18 @@ Timer tự chấm người không nộp
 
 **Done khi:** ba client thực hiện được đầy đủ demo ở phần Mục tiêu.
 
-### Người 1: Reliability package
+### Sơn: Reliability package
 
 - Rate limit tối thiểu cho LOGIN, ví dụ 5 lần/phút/IP hoặc/username.
 - Validate field type/length cho tất cả request trước khi service xử lý.
 - Cho phép client reconnect bằng session token và lấy lại trạng thái qua `GET_MY_ACTIVE_EXAM`.
 - Viết script stress test 10 client cùng `LOGIN`/`LIST_ROOMS`; server không chết, DB không corrupt.
 - Ghi connection open/close, lỗi protocol và access denied vào log.
+- Phối hợp Bảo cho push event: C gateway phát tới đúng các kết nối trong phòng; C client nhận event mà không làm sai `request_id`/response của request đang chờ.
 
 ## Phase 3 – Lịch sử, biểu đồ và nâng cao
 
-### Người 3: Analytics và advanced 4 điểm
+### Vương: Analytics và advanced 4 điểm
 
 - `GET_MY_HISTORY`: phân trang lịch sử practice/exam của user.
 - `GET_MY_STATS`: số bài, điểm trung bình, tỷ lệ đúng theo topic và difficulty, chuỗi ngày học.
@@ -320,15 +337,15 @@ Timer tự chấm người không nộp
 - Leaderboard theo điểm và thời gian nộp, chỉ công bố cho room `ENDED`.
 - Profile: đổi display name/password, hiển thị thành tích đơn giản như “5 bài liên tiếp”.
 
-### Người 1 và Người 2: hỗ trợ tích hợp
+### Sơn và Bảo: hỗ trợ tích hợp
 
-- Người 1 review permission cho toàn bộ request do Người 3 thêm.
-- Người 2 bảo đảm lịch sử được ghi đúng lúc submit/auto-submit.
+- Sơn review permission cho toàn bộ request do Vương thêm.
+- Bảo bảo đảm lịch sử được ghi đúng lúc submit/auto-submit.
 - Cả ba chạy migration mới từ database rỗng trước khi merge.
 
 ## Phase 4 – Kiểm thử, đóng gói và rehearsal
 
-1. Chạy static checks/compiler warnings: `-Wall -Wextra -Werror -pedantic`.
+1. Build phần C với `-Wall -Wextra -Werror -pedantic`; chạy các bộ test Python cho backend và client.
 2. Test protocol với JSON bị cắt/dính/sai/thiếu field.
 3. Test quyền với host, student, user lạ và session hết hạn.
 4. Test hai phòng cùng chạy, mỗi phòng nhiều thí sinh.
@@ -341,7 +358,7 @@ Timer tự chấm người không nộp
 
 Codex phải coi một feature hoàn thành chỉ khi có đủ tất cả điều sau:
 
-- Code biên dịch/running không warning mới.
+- Phần C biên dịch không warning mới; Python chạy được và test liên quan đạt.
 - Đã cập nhật `docs/protocol.md` nếu thêm/sửa message.
 - Đã có SQL migration hoặc seed tương ứng nếu đổi dữ liệu.
 - Không lộ password, password hash, token hay correct answer trong log/response sai đối tượng.
@@ -352,7 +369,7 @@ Codex phải coi một feature hoàn thành chỉ khi có đủ tất cả đi�
 
 ## 10. Checklist demo chấm điểm
 
-### Người 1
+### Sơn
 
 - [ ] Mở server, hiện log listening port.
 - [ ] Demonstrate split JSON và multiple JSON messages bằng test script.
@@ -361,7 +378,7 @@ Codex phải coi một feature hoàn thành chỉ khi có đủ tất cả đi�
 - [ ] Hiện log `LOGIN_SUCCESS`, `ACCESS_DENIED`, `CONNECTION_CLOSED`.
 - [ ] Chạy stress test 10 client.
 
-### Người 2
+### Bảo
 
 - [ ] Tạo room 10 câu, 10 phút.
 - [ ] Hai user join trước start; user thứ ba bị chặn sau start.
@@ -370,7 +387,7 @@ Codex phải coi một feature hoàn thành chỉ khi có đủ tất cả đi�
 - [ ] Rút ngắn thời gian test để timer auto-submit client còn lại.
 - [ ] Owner xem results; student chỉ xem own result.
 
-### Người 3
+### Vương
 
 - [ ] Lọc question theo Java/Network và easy/medium/hard.
 - [ ] Hiển thị toàn bộ luồng GUI từ login tới result.
@@ -383,10 +400,10 @@ Codex phải coi một feature hoàn thành chỉ khi có đủ tất cả đi�
 | Rủi ro | Cách xử lý |
 |---|---|
 | Ba người code lệch protocol | `docs/protocol.md` là nguồn đúng duy nhất, review trước merge |
-| SQLite locked khi nhiều thread ghi | DB wrapper dùng busy timeout, transaction ngắn, mutex cho thao tác write |
+| SQLite locked khi nhiều client ghi | Backend Python dùng busy timeout, transaction ngắn; IPC gateway–worker đồng bộ request |
 | Client freeze khi server chậm | worker thread + signal/slot PySide6 |
 | Thời gian demo hết nhanh | Có seed account, seed question, script reset DB và demo room 60 giây |
-| Feature đẹp nhưng không có socket thật | Mọi thao tác dữ liệu đi qua TCP C server, không mock local JSON |
+| Feature đẹp nhưng không có socket thật | Mọi thao tác dữ liệu đi qua thư viện mạng C phía client và TCP gateway C phía server |
 | Không đủ câu theo filter | Server báo lỗi cụ thể ngay khi create/start room |
 | Merge conflict UI/backend | Không dùng response tự do; bám schema protocol đã chốt |
 
@@ -397,7 +414,8 @@ Bạn đang làm trong dự án Online Exam TCP.
 Đọc README.md, docs/protocol.md, docs/database.md và tài liệu kế hoạch trước khi sửa code.
 
 Ràng buộc không được phá vỡ:
-- Server C99 chạy Ubuntu 24.04, TCP NDJSON, SQLite.
+- C đảm nhiệm toàn bộ TCP/NDJSON, kết nối đồng thời và IPC ở server (`server/src/gateway.c`), cùng kết nối/gửi/nhận ở client (`client/native/transport.c`).
+- Python đảm nhiệm JSON, xác thực, quyền, phòng thi, luyện tập, câu hỏi, chấm điểm, timer, lịch sử và SQLite trong `server/backend/`.
 - TCP là byte stream: luôn buffer theo connection, tách theo newline, send_all.
 - Server là nguồn quyết định quyền, thời gian, trạng thái và điểm.
 - Không gửi đáp án đúng trước khi bài thi kết thúc.

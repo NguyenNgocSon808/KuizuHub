@@ -81,6 +81,7 @@ class PhaseThreeAnalyticsTests(unittest.TestCase):
             if cls.server.poll() is None:
                 cls.server.terminate()
                 cls.server.wait(timeout=3)
+                time.sleep(0.2)  # Allow the gateway job to release the Python worker on Windows
             if cls.server.stderr is not None:
                 cls.server.stderr.close()
         if hasattr(cls, "temp_dir"):
