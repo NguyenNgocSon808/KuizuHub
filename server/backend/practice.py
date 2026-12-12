@@ -62,6 +62,32 @@ class PracticeMixin:
         self.db.execute("INSERT INTO practice_attempts(user_id,score,correct_count,total,duration_seconds,configuration_json) VALUES(?,?,?,?,?,?)", (user_id, score, correct, attempt["question_count"], attempt["duration_seconds"], '{"source":"practice_session"}'))
         self.log(user_id, "PRACTICE_SUBMITTED", "practice_session", attempt_id)
 
+    def practice_review(self, attempt_id):
+        review = self.rows(
+            "SELECT q.position,q.content_snapshot AS content,a.selected_option_position,"
+            "q.correct_option_position,selected.label AS selected_label,"
+            "selected.content_snapshot AS selected_content,correct.label AS correct_label,"
+            "correct.content_snapshot AS correct_content "
+            "FROM practice_session_questions q "
+            "LEFT JOIN practice_answers a ON a.session_id=q.session_id AND a.question_id=q.question_id "
+            "LEFT JOIN practice_session_options selected ON selected.session_id=q.session_id "
+            "AND selected.question_id=q.question_id AND selected.position=a.selected_option_position "
+            "JOIN practice_session_options correct ON correct.session_id=q.session_id "
+            "AND correct.question_id=q.question_id AND correct.position=q.correct_option_position "
+            "WHERE q.session_id=? ORDER BY q.position",
+            (attempt_id,),
+        )
+        for item in review:
+            selected = item["selected_option_position"]
+            item["selected_answer"] = (
+                f"{item['selected_label']}. {item['selected_content']}" if selected is not None else None
+            )
+            item["correct_answer"] = f"{item['correct_label']}. {item['correct_content']}"
+            item["is_correct"] = selected == item["correct_option_position"]
+            for key in ("selected_label", "selected_content", "correct_label", "correct_content"):
+                item.pop(key, None)
+        return review
+
     def submit_practice(self, user, p, token):
         attempt_id = require_int(p, "attempt_id")
         with self.transaction():
@@ -69,4 +95,14 @@ class PracticeMixin:
             if attempt["state"] == "IN_PROGRESS":
                 self.finish_practice(attempt_id, user["id"])
             attempt = self.practice_owner(user, attempt_id)
-        return {"attempt_id": attempt_id, "state": attempt["state"], "correct_count": attempt["correct_count"], "total": attempt["question_count"], "score": round(attempt["score"], 2)}
+            review = self.practice_review(attempt_id)
+        return {
+            "attempt_id": attempt_id,
+            "state": attempt["state"],
+            "correct_count": attempt["correct_count"],
+            "total": attempt["question_count"],
+            "score": round(attempt["score"], 2),
+            "username": user["username"],
+            "submitted_at": attempt["submitted_at"],
+            "review": review,
+        }

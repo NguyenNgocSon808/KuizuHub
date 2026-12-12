@@ -138,6 +138,13 @@ class PracticeFlowTests(unittest.TestCase):
         repeated = self.send("SUBMIT_PRACTICE", {"attempt_id": attempt_id}, token=self.token)
         self.assertEqual(submitted["data"]["correct_count"], 2)  # type: ignore[index]
         self.assertEqual(submitted["data"]["score"], 10.0)  # type: ignore[index]
+        review = submitted["data"]["review"]  # type: ignore[index]
+        self.assertEqual(len(review), 2)
+        self.assertTrue(all(item["is_correct"] for item in review))
+        self.assertTrue(all(item["selected_option_position"] == 1 for item in review))
+        self.assertTrue(all(item["correct_option_position"] == 1 for item in review))
+        self.assertTrue(all(item["selected_answer"].startswith("A. Option A") for item in review))
+        self.assertTrue(all(item["correct_answer"].startswith("A. Option A") for item in review))
         self.assertEqual(repeated["data"], submitted["data"])  # type: ignore[index]
         with contextlib.closing(sqlite3.connect(self.db_path)) as db:
             count = db.execute("SELECT COUNT(*) FROM practice_attempts WHERE user_id = ?", (self.user_id,)).fetchone()[0]
