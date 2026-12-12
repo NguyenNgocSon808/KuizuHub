@@ -12,3 +12,5 @@ server/*.exe
 server/data/*.db
 server/data/*.db-*
 server/logs/
+client/native/*.dll
+client/native/*.so

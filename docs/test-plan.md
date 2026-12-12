@@ -1,5 +1,13 @@
 # Kế hoạch kiểm thử KuizuHub
 
+Sau refactor, `make test` chạy gateway C và worker Python thật; client dùng
+thư viện C qua `ctypes`. Xem [kiến trúc](architecture.md). Trên Windows, test
+chờ worker nhả SQLite sau khi gateway bị kết thúc bởi test runner.
+`client/tests/test_c_gateway_integration.py` kiểm tra toàn tuyến C client →
+C gateway → Python worker bằng PING, đăng ký, đăng nhập và LIST_ROOMS.
+`server/tests/test_gateway_worker_failure.py` kiểm tra gateway trả
+`INTERNAL_ERROR` có kiểm soát khi worker không mở được database.
+
 Mọi scenario dưới đây phải dùng C TCP server và client TCP thật. Màn/mock local
 không được dùng làm bằng chứng nghiệm thu.
 

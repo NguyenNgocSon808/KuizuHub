@@ -69,6 +69,7 @@ class PhaseTwoReliabilityTests(unittest.TestCase):
             if cls.server.poll() is None:
                 cls.server.terminate()
                 cls.server.wait(timeout=3)
+                time.sleep(0.2)  # Allow the gateway job to release the Python worker on Windows
             if cls.server.stderr is not None:
                 cls.server.stderr.close()
         if hasattr(cls, "temp_dir"):
@@ -357,6 +358,7 @@ class PhaseTwoReliabilityTests(unittest.TestCase):
                 if proc.poll() is None:
                     proc.terminate()
                     proc.wait(timeout=3)
+                    time.sleep(0.2)  # Wait for the gateway worker to release SQLite
                 if proc.stderr is not None:
                     proc.stderr.close()
 

@@ -1,8 +1,14 @@
 # Kịch bản demo 3–5 phút
 
+Đường chạy demo hiện tại: GUI PySide6 → thư viện TCP C → C gateway → backend
+Python → SQLite. Chạy `make` (Windows: `mingw32-make`) trước để build cả hai
+thành phần C. Xem [kiến trúc](architecture.md).
+
 ## Chuẩn bị
 
 ```bash
+make
+# Chỉ reset dữ liệu demo khi server đã dừng và không cần giữ DB cũ:
 bash scripts/reset_demo.sh
 make run
 ```

@@ -53,6 +53,7 @@ class PhaseZeroServerTests(unittest.TestCase):
         if hasattr(cls, "server") and cls.server.poll() is None:
             cls.server.terminate()
             cls.server.wait(timeout=3)
+            time.sleep(0.2)  # Allow the gateway job to release the Python worker on Windows
 
     def connect(self) -> socket.socket:
         connection = socket.create_connection(("127.0.0.1", self.port), timeout=2)

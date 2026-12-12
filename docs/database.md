@@ -1,5 +1,9 @@
 # KuizuHub — Database Phase 1–3
 
+Backend Python tại `server/backend/database.py` áp dụng migration 001–005 khi khởi
+động worker và giữ nguyên DB hiện có. C gateway không mở SQLite. Xem
+[kiến trúc hiện tại](architecture.md).
+
 Database SQLite runtime nằm tại `server/data/exam.db`; file này bị Git ignore. Nguồn tái tạo là:
 
 - `server/migrations/001_initial.sql`: schema ban đầu.

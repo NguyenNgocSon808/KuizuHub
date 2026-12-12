@@ -1,59 +1,25 @@
 # KuizuHub desktop client
 
-Desktop client PySide6 kết nối trực tiếp tới TCP/NDJSON server. Entry point dùng `LiveMainWindow`; luồng chạy chính không đọc `MockApiService` hay dữ liệu mock. `NetworkClient` giữ socket NDJSON persistent và `PhaseOneApiService` đặt mọi network I/O trong một `QThread`, nên UI không bị block khi server phản hồi chậm.
+GUI PySide6 dùng `LiveMainWindow` và gọi server qua `PhaseOneApiService` trong QThread. `NetworkClient` tạo JSON, quản lý `request_id` và gọi `client/native/transport.c` bằng `ctypes`. Mọi lệnh TCP `connect/send/recv` trên đường chạy GUI nằm trong thư viện C này; một `NetworkClient` giữ một kết nối persistent và tự mở lại sau lỗi.
 
 ## Chạy
 
-Từ thư mục gốc repository (Python 3.12+):
+Tại gốc repository, build gateway và thư viện C trước:
 
 ```bash
-python -m venv .venv
-.venv\Scripts\activate        # Windows PowerShell
+make                 # Ubuntu; Windows dùng mingw32-make
+make run
+```
+
+Ở terminal khác:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
-python main.py
+python3 main.py
 ```
 
-Sau khi chạy server bằng `mingw32-make run` (Windows) hoặc `make run` (Unix) ở thư mục gốc, có thể kiểm tra giao thức thật:
+Windows dùng `.\.venv\Scripts\python.exe` thay `python3`. Đổi server bằng `KUIZUHUB_HOST` và `KUIZUHUB_PORT`. `python3 client/ping_client.py` kiểm tra kết nối thật. `python3 -m pytest client/tests -q` chạy test client.
 
-```bash
-python3 client/ping_client.py
-```
-
-Trên macOS/Linux, kích hoạt bằng `source .venv/bin/activate`.
-
-## Tài khoản
-
-| Vai trò | Username | Password |
-|---|---|---|
-| Quản trị câu hỏi | Đăng ký từ GUI với role `ADMIN` | Mật khẩu tối thiểu 8 ký tự |
-| Chủ phòng / thí sinh | Đăng ký từ GUI với role tương ứng | Mật khẩu tối thiểu 8 ký tự |
-
-Tài khoản/dữ liệu mock cũ trong `client/data/` không được dùng bởi entry point hiện tại.
-
-## Kiểm thử
-
-```bash
-python -m pytest client/tests -q
-```
-
-## Cấu trúc
-
-```
-main.py                                      entry point
-client/app/services/network_client.py        TCP NDJSON persistent transport
-client/app/services/tcp_api_service.py       QThread API service
-client/app/ui/live_main_window.py            Workspace Phase 2–3 dùng server thật
-client/app/ui/phase1_main_window.py          Auth/Dashboard/Question Bank thật, được tái sử dụng
-client/app/ui/                               legacy mock pages và shared widgets
-client/data/                                 dữ liệu mock cũ
-client/tests/                                unit tests service/transport
-```
-
-## Phạm vi giao diện hiện tại
-
-- `REGISTER`, `LOGIN`, `LOGOUT`, `GET_MY_PROFILE`, `UPDATE_MY_PROFILE` qua TCP.
-- Admin có thể list, tạo, sửa, disable/enable, import JSON/CSV và xuất CSV câu hỏi.
-- Chủ phòng tạo/bắt đầu phòng; thí sinh join, xem sảnh chờ, làm bài với autosave và đồng hồ theo hạn server.
-- Có luyện tập, lịch sử, thống kê theo chủ đề/độ khó, streak, kết quả phòng và leaderboard.
-
-Có thể đổi địa chỉ server bằng `KUIZUHUB_HOST` và `KUIZUHUB_PORT` trước khi chạy `python main.py`.
+GUI hỗ trợ đăng ký/đăng nhập, hồ sơ, ngân hàng câu hỏi/CSV cho ADMIN, phòng thi, autosave, reconnect, luyện tập, kết quả, leaderboard, lịch sử và thống kê. Dữ liệu `client/data/` và các màn mock cũ chỉ để tham chiếu; entry point không dùng chúng. Xem [kiến trúc](../docs/architecture.md) và [giao thức](../docs/protocol.md).

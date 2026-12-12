@@ -86,6 +86,7 @@ class PracticeFlowTests(unittest.TestCase):
         if hasattr(cls, "server") and cls.server.poll() is None:
             cls.server.terminate()
             cls.server.wait(timeout=3)
+            time.sleep(0.2)  # Allow the gateway job to release the Python worker on Windows
         if hasattr(cls, "server") and cls.server.stderr is not None:
             cls.server.stderr.close()
         if hasattr(cls, "temp_dir"):
