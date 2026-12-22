@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -14,6 +15,7 @@
 typedef SOCKET net_socket;
 #define BAD_SOCKET INVALID_SOCKET
 #define CLOSE_SOCKET closesocket
+#define SHUT_BOTH SD_BOTH
 static HANDLE child_process, child_input, child_output, child_job;
 #else
 #include <arpa/inet.h>
@@ -28,6 +30,7 @@ static HANDLE child_process, child_input, child_output, child_job;
 typedef int net_socket;
 #define BAD_SOCKET (-1)
 #define CLOSE_SOCKET close
+#define SHUT_BOTH SHUT_RDWR
 static pid_t child_pid = -1;
 static int child_input = -1, child_output = -1;
 #endif
@@ -37,6 +40,10 @@ static int child_input = -1, child_output = -1;
 static pthread_mutex_t ipc_mutex = PTHREAD_MUTEX_INITIALIZER;
 static volatile sig_atomic_t running = 1;
 static net_socket listener = BAD_SOCKET;
+typedef struct client_info { net_socket fd; char ip[64]; uint32_t id; struct client_info *next; } client_info;
+static pthread_mutex_t clients_mutex = PTHREAD_MUTEX_INITIALIZER;
+static client_info *clients = NULL;
+static uint32_t next_client_id = 1;
 
 #ifdef _WIN32
 static int write_full(HANDLE fd, const void *buffer, size_t count) {
@@ -165,10 +172,26 @@ static int send_all(net_socket fd, const char *data, size_t length) {
     }
     return 0;
 }
-static void send_error(net_socket fd, const char *code, const char *message) {
+static int send_client(client_info *client, const char *data, size_t length) {
+    pthread_mutex_lock(&clients_mutex);
+    int result = send_all(client->fd, data, length);
+    pthread_mutex_unlock(&clients_mutex);
+    return result;
+}
+static void dispatch_event(uint32_t id, const char *data, size_t length) {
+    pthread_mutex_lock(&clients_mutex);
+    for (client_info *client = clients; client; client = client->next) {
+        if (client->id == id) {
+            if (send_all(client->fd, data, length)) (void)shutdown(client->fd, SHUT_BOTH);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&clients_mutex);
+}
+static void send_error(client_info *client, const char *code, const char *message) {
     char buffer[256];
     int n = snprintf(buffer, sizeof(buffer), "{\"type\":\"ERROR\",\"request_id\":null,\"error\":{\"code\":\"%s\",\"message\":\"%s\"}}\n", code, message);
-    if (n > 0 && (size_t)n < sizeof(buffer)) (void)send_all(fd, buffer, (size_t)n);
+    if (n > 0 && (size_t)n < sizeof(buffer)) (void)send_client(client, buffer, (size_t)n);
 }
 static void put_length(unsigned char header[4], uint32_t length) {
     header[0] = (unsigned char)(length >> 24); header[1] = (unsigned char)(length >> 16);
@@ -177,10 +200,10 @@ static void put_length(unsigned char header[4], uint32_t length) {
 static uint32_t get_length(const unsigned char header[4]) {
     return ((uint32_t)header[0] << 24) | ((uint32_t)header[1] << 16) | ((uint32_t)header[2] << 8) | header[3];
 }
-static int exchange(const char *request, size_t length, const char *peer_ip, char **response, size_t *response_length) {
+static int exchange(const char *request, size_t length, const char *peer_ip, uint32_t client_id, int internal, client_info *reply_to, char **response, size_t *response_length) {
     static const char prefix[] = "{\"peer_ip\":\"";
     static const char middle[] = "\",\"request\":";
-    size_t size = sizeof(prefix)-1U + strlen(peer_ip) + sizeof(middle)-1U + length + 1U;
+    size_t size = sizeof(prefix)-1U + strlen(peer_ip) + sizeof(middle)-1U + length + 100U;
     char *body = (char *)malloc(size);
     unsigned char header[4];
     int ok = -1;
@@ -189,39 +212,67 @@ static int exchange(const char *request, size_t length, const char *peer_ip, cha
     memcpy(body+used,prefix,sizeof(prefix)-1U); used += sizeof(prefix)-1U;
     memcpy(body+used,peer_ip,strlen(peer_ip)); used += strlen(peer_ip);
     memcpy(body+used,middle,sizeof(middle)-1U); used += sizeof(middle)-1U;
-    memcpy(body+used,request,length); used += length; body[used++] = '}';
+    memcpy(body+used,request,length); used += length;
+    int extra = snprintf(body + used, size - used, ",\"connection_id\":%u,\"internal\":%s}", client_id, internal ? "true" : "false");
+    if (extra < 0 || (size_t)extra >= size - used) { free(body); return -1; }
+    used += (size_t)extra;
     pthread_mutex_lock(&ipc_mutex);
     put_length(header, (uint32_t)used);
     if (write_full(child_input, header, 4U) == 0 && write_full(child_input, body, used) == 0 &&
         read_full(child_output, header, 4U) == 0) {
         uint32_t count = get_length(header);
-        if (count > 0 && count < MAX_RESPONSE) {
+        if (count >= 4U && count < MAX_RESPONSE + MAX_REQUEST) {
             char *result = (char *)malloc((size_t)count + 1U);
             if (result && read_full(child_output, result, count) == 0) {
-                result[count] = '\n'; *response = result; *response_length = count + 1U; ok = 0;
+                uint32_t len = get_length((const unsigned char *)result);
+                if (len > 0 && len <= count - 4U) {
+                    size_t offset = 4U + len;
+                    int valid = 1;
+                    while (offset < count) {
+                        if (count - offset < 8U) { valid = 0; break; }
+                        uint32_t id = get_length((const unsigned char *)result + offset);
+                        uint32_t event_len = get_length((const unsigned char *)result + offset + 4U);
+                        offset += 8U;
+                        if (event_len > count - offset) { valid = 0; break; }
+                        dispatch_event(id, result + offset, event_len);
+                        offset += event_len;
+                    }
+                    if (valid) {
+                        memmove(result, result + 4U, len);
+                        result[len] = '\n'; *response = result; *response_length = len + 1U; ok = 0;
+                    }
+                }
+                if (ok) free(result);
             } else free(result);
         }
     }
-    if (ok) { stop_child(); (void)start_child(); }
+    if (!ok && reply_to) {
+        if (send_client(reply_to, *response, *response_length)) ok = -2;
+        free(*response); *response = NULL;
+    }
+    if (ok == -1) { stop_child(); (void)start_child(); }
     pthread_mutex_unlock(&ipc_mutex);
     free(body);
     return ok;
 }
-typedef struct { net_socket fd; char ip[64]; } client_info;
 static void *serve_client(void *arg) {
     client_info *client = (client_info *)arg;
     char *line = (char *)malloc(MAX_REQUEST + 1U);
     size_t used = 0;
     int overflow = 0;
     char chunk[4096];
-    if (!line) { CLOSE_SOCKET(client->fd); free(client); return NULL; }
+    if (!line) goto done;
 #ifdef _WIN32
     DWORD timeout_ms = 300000U;
+    DWORD send_timeout_ms = 2000U;
+    (void)setsockopt(client->fd, SOL_SOCKET, SO_SNDTIMEO, (const char *)&send_timeout_ms, sizeof(send_timeout_ms));
     const char *idle_text = getenv("KUIZUHUB_IDLE_TIMEOUT_SEC");
     if (idle_text) { long value = strtol(idle_text, NULL, 10); if (value >= 1 && value <= 86400) timeout_ms = (DWORD)value * 1000U; }
     (void)setsockopt(client->fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout_ms, sizeof(timeout_ms));
 #else
     struct timeval timeout = {300, 0};
+    struct timeval send_timeout = {2, 0};
+    (void)setsockopt(client->fd, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof(send_timeout));
     const char *idle_text = getenv("KUIZUHUB_IDLE_TIMEOUT_SEC");
     if (idle_text) { long value = strtol(idle_text, NULL, 10); if (value >= 1 && value <= 86400) timeout.tv_sec = value; }
     (void)setsockopt(client->fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
@@ -231,13 +282,12 @@ static void *serve_client(void *arg) {
         if (n <= 0) break;
         for (int i = 0; i < n; ++i) {
             if (chunk[i] == '\n') {
-                if (overflow) send_error(client->fd, "BAD_REQUEST", "Message exceeds 64 KiB");
+                if (overflow) send_error(client, "BAD_REQUEST", "Message exceeds 64 KiB");
                 else {
                     char *reply = NULL; size_t reply_size = 0;
-                    if (exchange(line, used, client->ip, &reply, &reply_size) == 0) {
-                        if (send_all(client->fd, reply, reply_size)) { free(reply); goto done; }
-                        free(reply);
-                    } else send_error(client->fd, "INTERNAL_ERROR", "Python worker unavailable");
+                    int status = exchange(line, used, client->ip, client->id, 0, client, &reply, &reply_size);
+                    if (status == -2) goto done;
+                    if (status != 0) send_error(client, "INTERNAL_ERROR", "Python worker unavailable");
                 }
                 used = 0; overflow = 0;
             } else if (!overflow) {
@@ -247,14 +297,36 @@ static void *serve_client(void *arg) {
         }
     }
 done:
+    pthread_mutex_lock(&clients_mutex);
+    client_info **entry = &clients;
+    while (*entry && *entry != client) entry = &(*entry)->next;
+    if (*entry) *entry = client->next;
+    pthread_mutex_unlock(&clients_mutex);
     {
         char *reply = NULL; size_t reply_size = 0;
         (void)exchange("{\"type\":\"__CONNECTION_CLOSED\"}",
                        sizeof("{\"type\":\"__CONNECTION_CLOSED\"}") - 1U,
-                       client->ip, &reply, &reply_size);
+                       client->ip, client->id, 1, NULL, &reply, &reply_size);
         free(reply);
     }
     free(line); CLOSE_SOCKET(client->fd); free(client);
+    return NULL;
+}
+static void *poll_events(void *unused) {
+    (void)unused;
+    while (running) {
+#ifdef _WIN32
+        Sleep(200);
+#else
+        struct timespec delay = {0, 200000000L};
+        nanosleep(&delay, NULL);
+#endif
+        if (!running) break;
+        char *reply = NULL; size_t reply_size = 0;
+        const char request[] = "{\"type\":\"__POLL_EVENTS\"}";
+        (void)exchange(request, sizeof(request) - 1U, "127.0.0.1", 0, 1, NULL, &reply, &reply_size);
+        free(reply);
+    }
     return NULL;
 }
 static void shutdown_server(int signal_number) {
@@ -284,6 +356,8 @@ int main(int argc, char **argv) {
         perror("bind/listen"); shutdown_server(0); stop_child(); return 1;
     }
     printf("KuizuHub C gateway listening on 0.0.0.0:%d\n", port); fflush(stdout);
+    pthread_t poll_thread;
+    if (pthread_create(&poll_thread, NULL, poll_events, NULL)) { shutdown_server(0); stop_child(); return 1; }
     while (running) {
         struct sockaddr_in peer;
 #ifdef _WIN32
@@ -297,10 +371,23 @@ int main(int argc, char **argv) {
         if (!info) { CLOSE_SOCKET(fd); continue; }
         info->fd = fd;
         if (!inet_ntop(AF_INET, &peer.sin_addr, info->ip, sizeof(info->ip))) strcpy(info->ip, "127.0.0.1");
+        pthread_mutex_lock(&clients_mutex);
+        info->id = next_client_id++;
+        if (!info->id) info->id = next_client_id++;
+        info->next = clients; clients = info;
+        pthread_mutex_unlock(&clients_mutex);
         pthread_t thread;
-        if (pthread_create(&thread, NULL, serve_client, info)) { CLOSE_SOCKET(fd); free(info); continue; }
+        if (pthread_create(&thread, NULL, serve_client, info)) {
+            pthread_mutex_lock(&clients_mutex);
+            client_info **entry = &clients;
+            while (*entry && *entry != info) entry = &(*entry)->next;
+            if (*entry) *entry = info->next;
+            pthread_mutex_unlock(&clients_mutex);
+            CLOSE_SOCKET(fd); free(info); continue;
+        }
         pthread_detach(thread);
     }
+    pthread_join(poll_thread, NULL);
     stop_child();
 #ifdef _WIN32
     WSACleanup();

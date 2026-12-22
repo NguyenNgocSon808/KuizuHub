@@ -50,6 +50,7 @@ class RoomMixin:
                 fail("CONFLICT", "Already joined this room")
             self.db.execute("INSERT INTO room_participants(room_id,user_id) VALUES(?,?)", (room_id, user["id"]))
             count = self.one("SELECT COUNT(*) FROM room_participants WHERE room_id=?", (room_id,))[0]
+            self.queue_room_event("EVENT_PARTICIPANT_JOINED", room_id, {"user_id": user["id"], "participant_count": count})
         self.log(user["id"], "ROOM_JOINED", "exam_room", room_id)
         return {"room_id": room_id, "status": "WAITING", "participant_state": "JOINED", "participant_count": count}
 
@@ -88,6 +89,8 @@ class RoomMixin:
                     self.db.execute("INSERT INTO room_question_options(room_id,question_id,option_id_snapshot,position,label,content_snapshot) VALUES(?,?,?,?,?,?)", (room_id, q["id"], option["id"], option["position"], option["label"], option["content"]))
             self.db.execute("UPDATE exam_rooms SET status='RUNNING',started_at=datetime('now'),ended_at=datetime('now', '+' || ? || ' seconds') WHERE id=?", (room["duration_seconds"], room_id))
             count = self.db.execute("UPDATE room_participants SET state='IN_PROGRESS' WHERE room_id=? AND state='JOINED'", (room_id,)).rowcount
+            ended_at = self.one("SELECT ended_at FROM exam_rooms WHERE id=?", (room_id,))[0]
+            self.queue_room_event("EVENT_ROOM_STARTED", room_id, {"ended_at": ended_at})
         self.log(user["id"], "ROOM_STARTED", "exam_room", room_id)
         return {"room_id": room_id, "status": "RUNNING", "question_count": len(selected), "participants_started": count}
 
@@ -146,6 +149,8 @@ class RoomMixin:
         correct = self.one("SELECT COUNT(*) FROM room_questions q JOIN attempt_answers a ON a.room_id=q.room_id AND a.question_id=q.question_id AND a.user_id=? WHERE q.room_id=? AND a.selected_option_id=q.correct_option_snapshot", (user_id, room_id))[0]
         score = 10.0 * correct / total if total else 0.0
         self.db.execute("UPDATE room_participants SET state=?,submitted_at=datetime('now'),score=?,correct_count=? WHERE room_id=? AND user_id=?", ("AUTO_SUBMITTED" if auto else "SUBMITTED", score, correct, room_id, user_id))
+        if auto:
+            self.queue_room_event("EVENT_EXAM_AUTO_SUBMITTED", room_id, recipients=[user_id])
         self.log(user_id, "EXAM_AUTO_SUBMITTED" if auto else "EXAM_SUBMITTED", "exam_room", room_id)
 
     def submit_exam(self, user, p, token):
@@ -172,6 +177,7 @@ class RoomMixin:
         for part in self.rows("SELECT user_id FROM room_participants WHERE room_id=? AND state IN ('JOINED','IN_PROGRESS')", (room_id,)):
             self.finish_exam(room_id, part["user_id"], True)
         self.db.execute("UPDATE exam_rooms SET status='ENDED' WHERE id=?", (room_id,))
+        self.queue_room_event("EVENT_ROOM_ENDED", room_id)
         self.log(actor, "ROOM_ENDED", "exam_room", room_id)
 
     def end_room(self, user, p, token):

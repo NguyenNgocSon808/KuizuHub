@@ -15,10 +15,34 @@ class _TcpRequestWorker(QObject):
 
     response_received = Signal(str, object)
     request_failed = Signal(str, str)
+    event_received = Signal(object)
 
     def __init__(self, host: str, port: int, timeout: float) -> None:
         super().__init__()
         self._client = NetworkClient(host, port, timeout)
+        self._client.on_event = self.event_received.emit
+        self._timer = None
+
+    @Slot()
+    def start_polling(self) -> None:
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self.poll_events)
+        self._timer.start(200)
+
+    @Slot()
+    def poll_events(self) -> None:
+        if not self._client.connected:
+            return
+        try:
+            for _ in range(100):
+                message = self._client.receive()
+                if message is None:
+                    break
+                if not str(message.get("type", "")).startswith("EVENT_") or "request_id" in message:
+                    raise NetworkClientError("Unexpected message while idle")
+                self.event_received.emit(message)
+        except NetworkClientError:
+            self._client.close()
 
     @Slot(str, str, object, object)
     def execute(self, request_id: str, request_type: str, payload: object, token: object) -> None:
@@ -36,6 +60,8 @@ class _TcpRequestWorker(QObject):
 
     @Slot()
     def close(self) -> None:
+        if self._timer:
+            self._timer.stop()
         self._client.close()
 
 
@@ -50,6 +76,7 @@ class PhaseOneApiService(QObject):
 
     request_succeeded = Signal(str, object)
     request_failed = Signal(str, str)
+    event_received = Signal(object)
     _submit = Signal(str, str, object, object)
     _shutdown = Signal()
 
@@ -60,10 +87,12 @@ class PhaseOneApiService(QObject):
         self._thread = QThread(self)
         self._worker = _TcpRequestWorker(host, port, timeout)
         self._worker.moveToThread(self._thread)
+        self._thread.started.connect(self._worker.start_polling)
         self._submit.connect(self._worker.execute, Qt.QueuedConnection)
         self._shutdown.connect(self._worker.close, Qt.QueuedConnection)
         self._worker.response_received.connect(self._handle_response)
         self._worker.request_failed.connect(self._handle_transport_failure)
+        self._worker.event_received.connect(self.event_received)
         self._thread.finished.connect(self._worker.deleteLater)
         self._thread.start()
 

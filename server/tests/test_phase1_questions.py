@@ -77,9 +77,11 @@ class PhaseOneQuestionBankTests(unittest.TestCase):
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
             try:
-                with socket.create_connection(("127.0.0.1", cls.port), timeout=0.1):
-                    return
-            except OSError:
+                with socket.create_connection(("127.0.0.1", cls.port), timeout=0.5) as connection:
+                    connection.sendall(b'{"type":"PING","request_id":"ready","payload":{}}\n')
+                    if receive_json_line(connection).get("type") == "OK":
+                        return
+            except (OSError, AssertionError, ValueError):
                 time.sleep(0.03)
         cls.tearDownClass()
         raise RuntimeError("Question-bank server did not start")

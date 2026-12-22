@@ -30,6 +30,8 @@ python3 main.py
 
 ### Windows PowerShell
 
+Tại thư mục gốc dự án, mở terminal thứ nhất để build và chạy server:
+
 ```powershell
 mingw32-make
 mingw32-make run
@@ -42,6 +44,8 @@ py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe main.py
 ```
+
+Để có sẵn câu hỏi mẫu, khi chưa có `server/data/exam.db`, chạy `python scripts/seed_db.py` trước khi khởi động server. Lệnh này từ chối ghi đè database đã tồn tại.
 
 `make run` khởi động C gateway cùng Python worker. Server mặc định bind `0.0.0.0:5050`; GUI mặc định dùng `127.0.0.1:5050`. Đặt `KUIZUHUB_HOST`/`KUIZUHUB_PORT` cho client LAN. Đặt `KUIZUHUB_DB_PATH` cho server nếu cần DB khác; đường dẫn được giải quyết độc lập với thư mục gọi lệnh. Khi thiếu DB, backend tự áp dụng migration 001–005; khi đã có dữ liệu, migration chỉ chạy phần còn thiếu.
 

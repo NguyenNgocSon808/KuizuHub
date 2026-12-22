@@ -37,6 +37,19 @@ Response lỗi:
 
 Nếu không thể đọc `request_id`, response lỗi dùng `"request_id": null`.
 
+## Sự kiện server gửi chủ động
+
+Event là một dòng NDJSON có `type` và `data`, không có `request_id`. Client phải tách event khỏi response ngay cả khi cả hai đến cùng lúc. Server gửi cho các kết nối đã xác thực, có session còn hiệu lực:
+
+| Event | Dữ liệu | Người nhận |
+|---|---|---|
+| `EVENT_PARTICIPANT_JOINED` | `room_id`, `user_id`, `participant_count` | Chủ phòng và người đã tham gia phòng |
+| `EVENT_ROOM_STARTED` | `room_id`, `ended_at` (UTC theo định dạng SQLite) | Chủ phòng và người đã tham gia phòng |
+| `EVENT_ROOM_ENDED` | `room_id` | Chủ phòng và người đã tham gia phòng |
+| `EVENT_EXAM_AUTO_SUBMITTED` | `room_id` | Người có bài được tự nộp |
+
+Event được phát sau khi transaction thành công, bao gồm cả sự kiện do timer. Đây là thông báo cho kết nối đang hoạt động, không lưu để gửi lại khi mất kết nối hoặc worker khởi động lại. Client kết nối lại phải đăng nhập hoặc gửi request có token hợp lệ và tải lại trạng thái phòng/bài qua API.
+
 ## Mã lỗi chuẩn
 
 | Code | Khi dùng |
@@ -481,8 +494,7 @@ thang 10.
 ### `GET_ROOM_LOBBY`
 
 Chủ phòng hoặc thí sinh **đã tham gia** xem sảnh chờ và danh sách người tham
-gia. Request này không trả đề thi, đáp án hay token. UI dùng refresh có chủ
-đích; không giả lập realtime bằng dữ liệu local.
+gia. Request này không trả đề thi, đáp án hay token. UI tải lại sảnh khi nhận event của phòng và cho phép người dùng làm mới thủ công.
 
 ```json
 {"type":"GET_ROOM_LOBBY","request_id":"lobby-001","token":"<session-token>","payload":{"room_id":1}}
