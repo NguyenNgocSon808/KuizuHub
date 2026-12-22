@@ -781,7 +781,17 @@ class LiveLobbyDialog(QDialog):
         root.addWidget(buttons)
         self.service.request_succeeded.connect(self._on_success)
         self.service.request_failed.connect(self._on_failure)
+        self.service.event_received.connect(self._on_event)
         self.load_data(data)
+
+    def _on_event(self, event: object) -> None:
+        if not self.isVisible() or not isinstance(event, dict):
+            return
+        data = event.get("data")
+        if not isinstance(data, dict) or data.get("room_id") != self.room_id:
+            return
+        if event.get("type") in ("EVENT_PARTICIPANT_JOINED", "EVENT_ROOM_STARTED", "EVENT_ROOM_ENDED"):
+            self.refresh()
 
     def load_data(self, data: dict[str, Any]) -> None:
         room = data.get("room") if isinstance(data.get("room"), dict) else {}
@@ -1122,6 +1132,10 @@ class LiveProfilePage(QWidget):
         form.addRow("Mật khẩu hiện tại", self.current_password)
         form.addRow("Mật khẩu mới", self.new_password)
         root.addWidget(card)
+        self.achievements = QLabel("Đang tải thành tích…")
+        self.achievements.setWordWrap(True)
+        root.addWidget(QLabel("Thành tích", objectName="sectionTitle"))
+        root.addWidget(self.achievements)
         self.notice = QLabel()
         self.notice.setObjectName("subtle")
         root.addWidget(self.notice)
@@ -1139,7 +1153,10 @@ class LiveProfilePage(QWidget):
         self.service.request_failed.connect(self._on_failure)
 
     def refresh(self) -> None:
+        self._pending = {key: value for key, value in self._pending.items() if value not in ("profile", "stats")}
         self._pending[self.service.get_my_profile()] = "profile"
+        self._pending[self.service.get_my_stats()] = "stats"
+        self.achievements.setText("Đang tải thành tích…")
         self.notice.setText("Đang tải hồ sơ…")
 
     def _save(self) -> None:
@@ -1166,6 +1183,18 @@ class LiveProfilePage(QWidget):
             return
         try:
             data = _wire_data(response)
+            if action == "stats":
+                attempts = data.get("attempts")
+                streak = data.get("streak_days")
+                if type(attempts) is not int or attempts < 0 or type(streak) is not int or streak < 0:
+                    raise ValueError("Server trả về thành tích không hợp lệ.")
+                badges = []
+                if attempts >= 5:
+                    badges.append("Hoàn thành 5 bài")
+                if streak >= 5:
+                    badges.append("Học 5 ngày liên tiếp")
+                self.achievements.setText(" • ".join(badges) if badges else "Chưa có thành tích. Hoàn thành 5 bài để nhận thành tích đầu tiên.")
+                return
             raw_user = data.get("user")
             if not isinstance(raw_user, dict):
                 raise ValueError("Server trả về hồ sơ không hợp lệ.")
@@ -1179,10 +1208,16 @@ class LiveProfilePage(QWidget):
                 self.profile_updated.emit(raw_user)
             self.notice.setText("Hồ sơ đã được đồng bộ với server.")
         except ValueError as error:
-            self.notice.setText(str(error))
+            if action == "stats":
+                self.achievements.setText(str(error))
+            else:
+                self.notice.setText(str(error))
 
     def _on_failure(self, request_id: str, message: str) -> None:
-        if self._pending.pop(request_id, None) is not None:
+        action = self._pending.pop(request_id, None)
+        if action == "stats":
+            self.achievements.setText(f"Không thể tải thành tích: {message}")
+        elif action is not None:
             self.notice.setText(f"Không thể cập nhật hồ sơ: {message}")
 
 
@@ -1205,6 +1240,30 @@ class LiveMainWindow(QMainWindow):
         self.root.addWidget(self.auth)
         self.service.request_succeeded.connect(self._on_main_success)
         self.service.request_failed.connect(self._on_main_failure)
+        self.service.event_received.connect(self._on_event)
+
+    def _on_event(self, event: object) -> None:
+        if self.user is None or not isinstance(event, dict):
+            return
+        data = event.get("data")
+        if not isinstance(data, dict) or not isinstance(data.get("room_id"), int):
+            return
+        kind = event.get("type")
+        messages = {
+            "EVENT_PARTICIPANT_JOINED": "Có thí sinh mới tham gia phòng.",
+            "EVENT_ROOM_STARTED": "Phòng thi đã bắt đầu.",
+            "EVENT_ROOM_ENDED": "Phòng thi đã kết thúc.",
+            "EVENT_EXAM_AUTO_SUBMITTED": "Bài thi của bạn đã được tự động nộp.",
+        }
+        if kind not in messages:
+            return
+        show_toast(self, messages[kind])
+        if (kind == "EVENT_EXAM_AUTO_SUBMITTED" and self.pages.currentWidget() is self.exam
+                and self.exam.mode == "room" and self.exam.room_id == data["room_id"]):
+            self.exam.stop()
+            self.exam.notice.setText("Hết giờ. Server đã tự động nộp bài của bạn.")
+        if self.pages.currentWidget() is self.rooms:
+            self.rooms.refresh()
 
     def _on_authenticated(self, user: LiveUser) -> None:
         self.user = user
@@ -1384,7 +1443,9 @@ class LiveMainWindow(QMainWindow):
                 self.result.show_leaderboard(data)
                 self.show_page("result")
             elif action == "lobby":
-                LiveLobbyDialog(self.service, data, self).exec()
+                dialog = LiveLobbyDialog(self.service, data, self)
+                dialog.exec()
+                dialog.deleteLater()
         except ValueError as error:
             QMessageBox.warning(self, "Dữ liệu không hợp lệ", str(error))
 

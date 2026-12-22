@@ -23,6 +23,8 @@ không được dùng làm bằng chứng nghiệm thu.
 
 ## Chặng 2 — phòng thi và kết quả
 
+Test push event qua TCP thật: `python -m pytest client/tests/test_push_events_integration.py -q`; test dùng hai phòng, kiểm tra client phòng khác không nhận sự kiện, và timer tự nộp khi không có request. `client/tests/test_push_event_gui.py` kiểm tra làm mới sảnh theo đúng room ở chế độ offscreen. Cần demo GUI nhiều máy để nghiệm thu.
+
 1. HOST tạo room, hai STUDENT join, mỗi người mở `GET_ROOM_LOBBY`; xác nhận
    lobby hiển thị participant thật từ server.
 2. Student cố `START_ROOM` nhận `FORBIDDEN`; owner start room, room snapshot có

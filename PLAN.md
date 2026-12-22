@@ -4,7 +4,7 @@
 
 Xây dựng ứng dụng thi trắc nghiệm chạy trên Ubuntu 24.04. C đảm nhiệm toàn bộ lập trình mạng: server mở TCP socket, phục vụ nhiều client, quản lý kết nối và truyền nhận NDJSON; thư viện C phía client kết nối, gửi/nhận và kết nối lại. Backend Python xử lý JSON, tài khoản, phân quyền, phòng thi, chấm điểm, luyện tập, thống kê, timer và SQLite. Client là ứng dụng desktop Python + PySide6. Dự án vẫn đang triển khai; các phase và checklist bên dưới là kế hoạch công việc, không phải xác nhận đã hoàn thành.
 
-**Không dùng browser/Vue kết nối TCP trực tiếp.** Browser không mở được raw TCP socket; nếu chọn web sẽ phải thêm WebSocket gateway và làm tăng độ phức tạp. Chỉ đổi sang web khi cả nhóm chủ động muốn làm Node gateway riêng.
+Dự án sử dụng ứng dụng desktop PySide6. Các nhiệm vụ, phân công và checklist theo phase bên dưới tiếp tục là kế hoạch hoàn thiện và nghiệm thu.
 
 Mục tiêu demo cuối cùng:
 
@@ -203,24 +203,28 @@ Response lỗi:
 Server event không có `request_id`:
 
 ```json
-{"type":"EVENT_ROOM_STARTED","data":{"room_id":12,"ended_at":"2026-11-01T10:30:00Z"}}
+{"type":"EVENT_ROOM_STARTED","data":{"room_id":12,"ended_at":"2026-11-01 10:30:00"}}
 ```
 
 Các event bắt buộc: `EVENT_PARTICIPANT_JOINED`, `EVENT_ROOM_STARTED`, `EVENT_ROOM_ENDED`, `EVENT_EXAM_AUTO_SUBMITTED`.
 
 ## 8. Kế hoạch theo phase
 
-### Tiến độ hiện tại (đối chiếu mã nguồn ngày 12/12/2026)
+### Tiến độ hiện tại (đối chiếu mã nguồn ngày 15/12/2026)
 
 Phase dưới đây là **phase chính theo gói việc mỗi người sở hữu**, không phải tỷ lệ hoàn thành toàn dự án. Hỗ trợ tích hợp cho phase của thành viên khác vẫn được ghi ở cột việc còn mở. Việc nghiệm thu chung của Phase 0 trên Ubuntu và Phase 4 vẫn đang mở cho cả nhóm. Không đánh dấu các checklist demo khi chưa có buổi demo thật.
 
 | Thành viên | Phase hiện tại | Bằng chứng đã có | Việc còn mở trước khi đóng phase |
 |---|---|---|---|
-| **Sơn** | **Phase 4 – kiểm thử, đóng gói, rehearsal** | Gateway và client transport C; xác thực/phiên, rate limit, reconnect, log; test framing và 15 client đồng thời. | Hỗ trợ Bảo phần mạng push event của Phase 2; ổn định bộ test đầy đủ, build/demo Ubuntu và LAN. |
-| **Bảo** | **Phase 2 – phòng thi và giao diện thi** | `rooms.py`, `practice.py`, timer tự nộp và test tạo/join/start, snapshot, autosave, chấm điểm. | Phối hợp Sơn và Vương hoàn thành/kiểm thử push `EVENT_PARTICIPANT_JOINED`, `EVENT_ROOM_STARTED`, `EVENT_ROOM_ENDED`, `EVENT_EXAM_AUTO_SUBMITTED` đã cam kết ở mục 7; sau đó nghiệm thu Phase 3–4. |
-| **Vương** | **Phase 3 – lịch sử, biểu đồ và nâng cao** | GUI TCP thật, ngân hàng câu hỏi, import/export CSV, lịch sử, biểu đồ, leaderboard và cập nhật hồ sơ đã có mã. | Hoàn thiện hiển thị thành tích trong hồ sơ theo đầu việc Phase 3; sau đó kiểm thử GUI và diễn tập Phase 4. |
+| **Sơn** | **Phase 4 – kiểm thử, đóng gói, rehearsal** | Gateway và client transport C; xác thực/phiên, rate limit, reconnect, log; test framing và 15 client đồng thời; gateway định tuyến push event. | Kiểm tra độ ổn định bộ test, build/demo Ubuntu và LAN. |
+| **Bảo** | **Phase 3 – hỗ trợ tích hợp** | `rooms.py`, `practice.py`, timer tự nộp và bốn push event đã có test toàn tuyến trên Windows. | Kiểm tra lịch sử sau tự nộp cho bài phòng và luyện tập; cùng nhóm nghiệm thu Phase 4. |
+| **Vương** | **Phase 4 – kiểm thử GUI và rehearsal** | GUI TCP thật, CSV, lịch sử, biểu đồ, leaderboard, hồ sơ, thành tích và xử lý thông báo event đã có mã. | Kiểm thử thủ công GUI và push event với server thật; diễn tập checklist demo. |
 
 Kiểm tra trên Windows lần này: 8/8 test client đạt. Lần đầu chạy toàn bộ 41 test server có 4 lỗi trong `test_phase1_questions.py` khi chưa thấy bảng `schema_migrations`; chạy riêng file đó đạt 4/4, chạy lại toàn bộ đạt 41/41. Kết quả chưa ổn định giữa hai lần chạy nên cần điều tra điều kiện khởi động/migration trước khi coi Phase 4 hoàn tất. Chưa có bằng chứng chạy trực tiếp trên Ubuntu hoặc demo ba client/LAN trong lần đối chiếu này.
+
+Ngày 14/12: build và 41/41 test server đạt; sau khi thêm thành tích hồ sơ, 9/9 test client đạt. Thành tích dùng `GET_MY_STATS`: hoàn thành ít nhất 5 bài hoặc có chuỗi 5 ngày học. Test GUI mới kiểm tra tải dữ liệu, ngưỡng và lỗi trong môi trường offscreen; checklist demo thủ công vẫn để mở.
+
+Ngày 15/12: bốn push event đã nối từ Python qua C gateway và C client đến signal GUI. Test TCP thật kiểm tra hai phòng, kết nối không thuộc phòng, thứ tự event/response và tự nộp do timer; test GUI offscreen kiểm tra làm mới sảnh theo phòng. Trên Windows build thành công, 43/43 test server và 13/13 test client đạt. Test migration đã sửa để đợi PING thay vì chỉ đợi cổng mở; cần theo dõi độ ổn định các lần chạy tiếp. Chưa nghiệm thu thủ công trên GUI hoặc Ubuntu/LAN. Event chỉ gửi tới session đang kết nối, không phát lại sau mất kết nối; client cần tải lại trạng thái.
 
 ## Phase 0 – Chốt hợp đồng và khởi tạo
 

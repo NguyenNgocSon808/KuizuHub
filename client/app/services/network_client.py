@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Protocol
@@ -35,6 +36,11 @@ def _transport():
         lib.kz_exchange.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
                                      ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
         lib.kz_exchange.restype = ctypes.c_int
+        lib.kz_send.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]
+        lib.kz_send.restype = ctypes.c_int
+        lib.kz_receive.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+                                   ctypes.POINTER(ctypes.c_size_t), ctypes.c_int]
+        lib.kz_receive.restype = ctypes.c_int
         lib.kz_close.argtypes = [ctypes.c_void_p]
         lib.kz_close.restype = None
         _LIBRARY = lib
@@ -50,6 +56,8 @@ class NetworkClient:
     def __init__(self, host: str = "127.0.0.1", port: int = 5050, timeout: float = 3.0) -> None:
         self.host, self.port, self.timeout = host, port, timeout
         self._connection: int | None = None
+        self.on_event = None
+        self._receive_buffer = None
 
     def __enter__(self) -> "NetworkClient":
         return self
@@ -83,24 +91,47 @@ class NetworkClient:
         encoded = (json.dumps(request, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
         if len(encoded) > self.max_line_bytes:
             raise NetworkClientError("Request exceeds the 64 KiB NDJSON limit")
-        output = ctypes.create_string_buffer(self.max_response_line_bytes)
-        output_size = ctypes.c_size_t()
         input_buffer = ctypes.create_string_buffer(encoded)
         try:
-            result = _transport().kz_exchange(self._ensure_connection(), input_buffer, len(encoded),
-                                               output, len(output), ctypes.byref(output_size))
+            result = _transport().kz_send(self._ensure_connection(), input_buffer, len(encoded))
             if result != 0:
-                raise NetworkClientError(f"C transport exchange failed (code {result})")
-            try:
-                response = json.loads(output.raw[:output_size.value].decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as error:
-                raise NetworkClientError("Server returned invalid JSON") from error
-            if not isinstance(response, dict) or response.get("request_id") != identifier:
-                raise NetworkClientError("Server response request_id does not match")
-            return response
+                raise NetworkClientError(f"C transport send failed (code {result})")
+            deadline = time.monotonic() + self.timeout
+            while time.monotonic() < deadline:
+                response = self.receive(max(1, int((deadline - time.monotonic()) * 1000)))
+                if response is None:
+                    continue
+                if str(response.get("type", "")).startswith("EVENT_") and "request_id" not in response:
+                    if self.on_event:
+                        self.on_event(response)
+                    continue
+                if response.get("request_id") != identifier:
+                    raise NetworkClientError("Server response request_id does not match")
+                return response
+            raise NetworkClientError("Server response timed out")
         except NetworkClientError:
             self.close()
             raise
+
+    def receive(self, timeout_ms: int = 0) -> dict[str, Any] | None:
+        if self._connection is None:
+            return None
+        if self._receive_buffer is None:
+            self._receive_buffer = ctypes.create_string_buffer(self.max_response_line_bytes)
+        output = self._receive_buffer
+        size = ctypes.c_size_t()
+        result = _transport().kz_receive(self._connection, output, len(output), ctypes.byref(size), timeout_ms)
+        if result == 1:
+            return None
+        if result != 0:
+            raise NetworkClientError(f"C transport receive failed (code {result})")
+        try:
+            message = json.loads(output.raw[:size.value].decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise NetworkClientError("Server returned invalid JSON") from error
+        if not isinstance(message, dict):
+            raise NetworkClientError("Server returned invalid JSON object")
+        return message
 
     def ping(self, *, request_id: str | None = None) -> dict[str, Any]:
         return self.request("PING", {}, request_id=request_id)

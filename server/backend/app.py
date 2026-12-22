@@ -14,9 +14,11 @@ from .history import HistoryMixin
 TYPES = set("PING REGISTER LOGIN LOGOUT GET_MY_PROFILE UPDATE_MY_PROFILE LIST_QUESTIONS CREATE_QUESTION UPDATE_QUESTION IMPORT_QUESTIONS LIST_ROOMS CREATE_ROOM JOIN_ROOM GET_ROOM_LOBBY START_ROOM END_ROOM GET_EXAM SAVE_ANSWER SUBMIT_EXAM GET_MY_ACTIVE_EXAM GET_ROOM_RESULTS GET_LEADERBOARD START_PRACTICE SAVE_PRACTICE_ANSWER SUBMIT_PRACTICE GET_MY_HISTORY GET_MY_STATS".split())
 
 class Application(AuthMixin, QuestionMixin, RoomMixin, PracticeMixin, HistoryMixin):
-    def __init__(self, db: sqlite3.Connection):
+    def __init__(self, db: sqlite3.Connection, event_sink=None):
         self.db = db
         self.failures: dict[str, tuple[int, float]] = {}
+        self.event_sink = event_sink
+        self._pending_events = None
 
     def one(self, sql: str, args=()):
         return self.db.execute(sql, args).fetchone()
@@ -27,12 +29,34 @@ class Application(AuthMixin, QuestionMixin, RoomMixin, PracticeMixin, HistoryMix
     @contextmanager
     def transaction(self):
         self.db.execute("BEGIN IMMEDIATE")
+        self._pending_events = []
         try:
             yield
             self.db.execute("COMMIT")
         except BaseException:
             self.db.execute("ROLLBACK")
             raise
+        else:
+            if self.event_sink is not None:
+                for event in self._pending_events:
+                    try:
+                        self.event_sink(event)
+                    except Exception as error:
+                        print(f"event delivery error: {type(error).__name__}", file=__import__("sys").stderr)
+        finally:
+            self._pending_events = None
+
+    def queue_room_event(self, kind, room_id, data=None, recipients=None):
+        if self._pending_events is None:
+            raise RuntimeError("Events must be queued inside a transaction")
+        if recipients is None:
+            recipients = [row[0] for row in self.db.execute(
+                "SELECT owner_id FROM exam_rooms WHERE id=? UNION SELECT user_id FROM room_participants WHERE room_id=?",
+                (room_id, room_id),
+            )]
+        self._pending_events.append({"recipients": recipients, "event": {
+            "type": kind, "data": {"room_id": room_id, **(data or {})},
+        }})
 
     def log(self, actor, action, entity_type="user", entity_id="self", detail=None):
         detail = detail or {}

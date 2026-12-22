@@ -31,7 +31,9 @@ cần giữ chúng sống trong thời gian gọi `kz_exchange`.
 
 ## IPC và giới hạn
 
-Mỗi frame IPC gồm 4 byte unsigned big endian, tiếp theo là JSON `{ "peer_ip": "...", "request": <nguyên JSON client> }`. Response IPC có cùng framing, chứa envelope `OK`/`ERROR` để gateway chuyển thành một dòng NDJSON. Khi worker mất kết nối hoặc trả frame không hợp lệ, gateway trả `INTERNAL_ERROR` và khởi động lại worker. Do worker chung được bảo vệ bằng mutex, 15 client có thể giữ kết nối đồng thời nhưng request nghiệp vụ được xử lý lần lượt. Đây là giới hạn hiệu năng hiện tại; việc tách worker pool cần thêm request ID IPC để ghép response.
+Mỗi request IPC có 4 byte độ dài big endian và JSON chứa `peer_ip`, `connection_id`, cờ `internal` do gateway đặt và request gốc. Frame trả về chứa 4 byte độ dài response, response JSON, sau đó là các cặp `connection_id`, độ dài và nội dung event. Gateway gửi response và định tuyến event đến đúng socket; cờ nội bộ không do client TCP quyết định. Worker kiểm tra session còn hiệu lực khi chọn người nhận.
+
+Gateway hỏi worker về event mỗi 200 ms; timer Python có thể tạo event ngay cả khi không có request client. Event chỉ phát sau commit, không lưu để phát lại khi ngắt kết nối hoặc worker khởi động lại. Client phân biệt event không có `request_id` với response và GUI tải lại trạng thái. Worker và pipe dùng chung một mutex, nên request nghiệp vụ vẫn xử lý lần lượt. Khi worker mất kết nối hoặc trả frame sai, gateway trả `INTERNAL_ERROR` và khởi động lại worker.
 
 ## Mã cũ
 
