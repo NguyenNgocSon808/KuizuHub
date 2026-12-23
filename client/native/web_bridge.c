@@ -62,13 +62,17 @@ static int header_is(const char *value, const char *expected) {
 }
 static void *serve(void *arg) {
     sock_t fd = *(sock_t *)arg; free(arg);
-    char *buf = malloc(80 * 1024); size_t used = 0; char *end = NULL;
+    char *buf = malloc(82 * 1024); size_t used = 0; char *end = NULL;
     if (!buf) { CLOSE(fd); return NULL; }
     buf[0] = '\0';
 #ifdef _WIN32
-    DWORD timeout = 5000; (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, sizeof(timeout));
+    DWORD timeout = 5000;
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, sizeof(timeout));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char *)&timeout, sizeof(timeout));
 #else
-    struct timeval timeout = {5, 0}; (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    struct timeval timeout = {5, 0};
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
 #endif
     while (used < 16384 && !(end = strstr(buf, "\r\n\r\n"))) {
         int n = recv(fd, buf + used, (int)(16384 - used), 0); if (n <= 0) goto done; used += (size_t)n; buf[used] = '\0';
@@ -95,9 +99,10 @@ static void *serve(void *arg) {
         int origin_ok = header_is(origin, origin_name) || header_is(origin, origin_ip);
         const char *h = header_value(buf, "Content-Length"); if (!h) { error_reply(fd, "411 Length Required", "Content-Length required"); goto done; }
         char *tail; long len = strtol(h, &tail, 10);
-        if (tail == h || len <= 0 || len >= 65536 || strncmp(tail, "\r\n", 2)) { error_reply(fd, "400 Bad Request", "Invalid content length"); goto done; }
+        if (tail == h || len <= 0 || len >= 65536 || strncmp(tail, "\r\n", 2) || headers + (size_t)len + 1U >= 82U * 1024U) { error_reply(fd, "400 Bad Request", "Invalid content length"); goto done; }
         while (used < headers + (size_t)len) { int n = recv(fd, buf + used, (int)(headers + (size_t)len - used), 0); if (n <= 0) goto done; used += (size_t)n; }
         if (!origin_ok) { error_reply(fd, "403 Forbidden", "Invalid origin"); goto done; }
+        if (memchr(buf + headers, '\n', (size_t)len) != NULL) { error_reply(fd, "400 Bad Request", "NDJSON body must not contain newlines"); goto done; }
         buf[headers + (size_t)len] = '\n';
         void *connection = kz_open("127.0.0.1", gateway_port, 5000);
         unsigned char *out = malloc(8U * 1024U * 1024U); size_t out_size = 0;

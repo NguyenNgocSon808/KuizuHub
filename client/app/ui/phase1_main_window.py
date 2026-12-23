@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..config import APP_TITLE, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH
+from ..config import APP_TITLE, SERVER_HOST, SERVER_PORT, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH
 from ..services.tcp_api_service import PhaseOneApiService
 from .widgets import PrimaryButton, SecondaryButton, UserAvatar, show_toast
 
@@ -44,6 +44,11 @@ class LiveUser:
     username: str
     role: str
     created_at: str = ""
+    display_name: str = ""
+
+    @property
+    def label(self) -> str:
+        return self.display_name.strip() or self.username
 
     @classmethod
     def from_wire(cls, value: object) -> "LiveUser":
@@ -55,7 +60,14 @@ class LiveUser:
         if not isinstance(user_id, int) or not isinstance(username, str) or not isinstance(role, str):
             raise ValueError("Server returned invalid user data")
         created_at = value.get("created_at", "")
-        return cls(user_id, username, role, created_at if isinstance(created_at, str) else "")
+        display_name = value.get("display_name", "")
+        return cls(
+            user_id,
+            username,
+            role,
+            created_at if isinstance(created_at, str) else "",
+            display_name.strip() if isinstance(display_name, str) else "",
+        )
 
 
 def _response_data(response: object) -> dict[str, Any]:
@@ -113,9 +125,11 @@ class LiveAuthPage(QWidget):
         facts.setStyleSheet("color:#D7E5F3;line-height:1.8;")
         layout.addWidget(facts)
         layout.addStretch()
-        caption = QLabel("Kết nối tới 127.0.0.1:5050 mặc định")
-        caption.setStyleSheet("color:#8CA8C1;font-size:12px;")
-        layout.addWidget(caption)
+        host = getattr(self.service, "host", SERVER_HOST)
+        port = getattr(self.service, "port", SERVER_PORT)
+        self.endpoint_caption = QLabel(f"Server TCP: {host}:{port}")
+        self.endpoint_caption.setStyleSheet("color:#8CA8C1;font-size:12px;")
+        layout.addWidget(self.endpoint_caption)
         return panel
 
     @staticmethod
@@ -142,6 +156,33 @@ class LiveAuthPage(QWidget):
         label.setStyleSheet("color:#DC2626;font-size:12px;")
         return label
 
+    def _apply_endpoint(self) -> bool:
+        if not hasattr(self.service, "set_endpoint"):
+            return True
+        host = self.server_host.text().strip()
+        port_text = self.server_port.text().strip()
+        try:
+            port = int(port_text)
+            self.service.set_endpoint(host, port)
+        except ValueError:
+            self._set_login_error("Địa chỉ Server Host hoặc Port (1–65535) không hợp lệ.")
+            return False
+        self.endpoint_caption.setText(f"Server TCP: {host}:{port}")
+        return True
+
+    def _set_login_error(self, message: str) -> None:
+        self.login_notice.setStyleSheet("color:#DC2626;font-size:12px;")
+        self.login_notice.setText(message)
+
+    def _set_login_success(self, message: str) -> None:
+        self.login_notice.setStyleSheet("color:#16A34A;font-size:12px;")
+        self.login_notice.setText(message)
+
+    def _switch_form(self, index: int) -> None:
+        self.login_notice.clear()
+        self.register_notice.clear()
+        self.stack.setCurrentIndex(index)
+
     def _login_form(self) -> QWidget:
         frame, layout = self._form_shell("Chào mừng trở lại", "Đăng nhập bằng tài khoản đã có trên server.")
         form = QFormLayout()
@@ -150,6 +191,16 @@ class LiveAuthPage(QWidget):
         self.login_password = QLineEdit()
         self.login_password.setPlaceholderText("Mật khẩu")
         self.login_password.setEchoMode(QLineEdit.Password)
+        endpoint_row = QHBoxLayout()
+        endpoint_row.setSpacing(8)
+        self.server_host = QLineEdit(str(getattr(self.service, "host", SERVER_HOST)))
+        self.server_host.setPlaceholderText("Host (vd: 127.0.0.1)")
+        self.server_port = QLineEdit(str(getattr(self.service, "port", SERVER_PORT)))
+        self.server_port.setPlaceholderText("Port")
+        self.server_port.setFixedWidth(84)
+        endpoint_row.addWidget(self.server_host, 1)
+        endpoint_row.addWidget(self.server_port)
+        form.addRow("Server", endpoint_row)
         form.addRow("Username", self.login_username)
         form.addRow("Mật khẩu", self.login_password)
         layout.addLayout(form)
@@ -160,7 +211,7 @@ class LiveAuthPage(QWidget):
         self.login_password.returnPressed.connect(self._login)
         layout.addWidget(self.login_button)
         switch = SecondaryButton("Chưa có tài khoản? Đăng ký")
-        switch.clicked.connect(lambda: self.stack.setCurrentIndex(1))
+        switch.clicked.connect(lambda: self._switch_form(1))
         layout.addWidget(switch)
         return frame
 
@@ -194,14 +245,16 @@ class LiveAuthPage(QWidget):
         self.register_confirm.returnPressed.connect(self._register)
         layout.addWidget(self.register_button)
         back = SecondaryButton("← Quay về đăng nhập")
-        back.clicked.connect(lambda: self.stack.setCurrentIndex(0))
+        back.clicked.connect(lambda: self._switch_form(0))
         layout.addWidget(back)
         return frame
 
     def _login(self) -> None:
+        if not self._apply_endpoint():
+            return
         username, password = self.login_username.text().strip(), self.login_password.text()
         if not username or not password:
-            self.login_notice.setText("Hãy nhập username và mật khẩu.")
+            self._set_login_error("Hãy nhập username và mật khẩu.")
             return
         self.login_notice.clear()
         self.login_button.setEnabled(False)
@@ -210,6 +263,9 @@ class LiveAuthPage(QWidget):
         self._pending[request_id] = "login"
 
     def _register(self) -> None:
+        if not self._apply_endpoint():
+            self.register_notice.setText("Địa chỉ Server Host hoặc Port không hợp lệ (chỉnh ở màn đăng nhập).")
+            return
         username = self.register_username.text().strip()
         password = self.register_password.text()
         if not username or not password:
@@ -232,15 +288,14 @@ class LiveAuthPage(QWidget):
             self.stack.setCurrentIndex(0)
             self.login_username.setText(self.register_username.text().strip())
             self.login_password.clear()
-            self.login_notice.setStyleSheet("color:#16A34A;font-size:12px;")
-            self.login_notice.setText("Đăng ký thành công. Hãy đăng nhập.")
+            self._set_login_success("Đăng ký thành công. Hãy đăng nhập.")
         elif action == "login":
             self.login_button.setEnabled(True)
             self.login_button.setText("Đăng nhập")
             try:
                 user = LiveUser.from_wire(_response_data(response).get("user"))
             except ValueError as error:
-                self.login_notice.setText(str(error))
+                self._set_login_error(str(error))
                 return
             self.login_notice.clear()
             self.authenticated.emit(user)
@@ -254,11 +309,13 @@ class LiveAuthPage(QWidget):
         elif action == "login":
             self.login_button.setEnabled(True)
             self.login_button.setText("Đăng nhập")
-            self.login_notice.setText(message)
+            self._set_login_error(message)
 
 
 class LiveDashboardPage(QWidget):
     open_questions = Signal()
+    resume_exam = Signal(int)
+    profile_loaded = Signal(object)
     logged_out = Signal()
 
     def __init__(self, service: PhaseOneApiService, user: LiveUser) -> None:
@@ -266,6 +323,7 @@ class LiveDashboardPage(QWidget):
         self.service, self.user = service, user
         self._pending_profile: str | None = None
         self._pending_logout: str | None = None
+        self._active_room_id: int = 0
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 8, 8, 8)
         root.setSpacing(16)
@@ -274,14 +332,29 @@ class LiveDashboardPage(QWidget):
         hero.setObjectName("heroCard")
         hero_layout = QVBoxLayout(hero)
         hero_layout.setContentsMargins(24, 22, 24, 22)
-        title = QLabel(f"Xin chào, {user.username}!")
-        title.setObjectName("pageTitle")
-        hero_layout.addWidget(title)
+        self.greeting = QLabel(f"Xin chào, {user.label}!")
+        self.greeting.setObjectName("pageTitle")
+        hero_layout.addWidget(self.greeting)
         copy = QLabel("Bạn đang dùng dữ liệu thật từ TCP server. Phòng thi, luyện tập, lịch sử và thống kê đều được đồng bộ từ server.")
         copy.setObjectName("subtle")
         copy.setWordWrap(True)
         hero_layout.addWidget(copy)
         root.addWidget(hero)
+
+        self.resume_card = QFrame()
+        self.resume_card.setObjectName("heroCard")
+        self.resume_card.setStyleSheet("QFrame#heroCard{background:#FEF3C7;border:1px solid #F59E0B;border-radius:12px;}")
+        resume_layout = QHBoxLayout(self.resume_card)
+        resume_layout.setContentsMargins(18, 14, 18, 14)
+        self.resume_label = QLabel()
+        self.resume_label.setWordWrap(True)
+        self.resume_label.setStyleSheet("color:#92400E;font-weight:600;")
+        resume_layout.addWidget(self.resume_label, 1)
+        resume_btn = PrimaryButton("Tiếp tục làm bài")
+        resume_btn.clicked.connect(lambda: self._active_room_id > 0 and self.resume_exam.emit(self._active_room_id))
+        resume_layout.addWidget(resume_btn)
+        self.resume_card.hide()
+        root.addWidget(self.resume_card)
 
         profile = QFrame()
         profile.setObjectName("sectionCard")
@@ -318,6 +391,24 @@ class LiveDashboardPage(QWidget):
         self.service.request_failed.connect(self._on_failure)
         self.refresh_profile()
 
+    def set_display_name(self, name: str) -> None:
+        clean = name.strip() or self.user.username
+        self.greeting.setText(f"Xin chào, {clean}!")
+
+    def set_active_exam(self, exam: dict[str, Any] | None) -> None:
+        if not isinstance(exam, dict) or not isinstance(exam.get("room_id"), int):
+            self._active_room_id = 0
+            self.resume_card.hide()
+            return
+        self._active_room_id = exam["room_id"]
+        name = str(exam.get("room_name") or f"Phòng #{self._active_room_id}")
+        saved_count = len(exam.get("saved_answers") or []) if isinstance(exam.get("saved_answers"), list) else 0
+        total_count = len(exam.get("questions") or []) if isinstance(exam.get("questions"), list) else 0
+        self.resume_label.setText(
+            f"Bạn đang có bài thi chưa nộp: \"{name}\" (đã lưu {saved_count}/{total_count} câu)."
+        )
+        self.resume_card.show()
+
     def refresh_profile(self) -> None:
         self.profile_label.setText("Đang xác minh phiên với server…")
         self._pending_profile = self.service.get_my_profile()
@@ -331,11 +422,14 @@ class LiveDashboardPage(QWidget):
         if request_id == self._pending_profile:
             self._pending_profile = None
             try:
-                self.user = LiveUser.from_wire(_response_data(response).get("user"))
+                raw_user = _response_data(response).get("user")
+                self.user = LiveUser.from_wire(raw_user)
+                self.set_display_name(self.user.label)
                 joined = f" · tạo lúc {self.user.created_at}" if self.user.created_at else ""
                 self.profile_label.setText(
-                    f"Username: @{self.user.username} · Vai trò: {self.user.role}{joined}"
+                    f"Tên hiển thị: {self.user.label} · Username: @{self.user.username} · Vai trò: {self.user.role}{joined}"
                 )
+                self.profile_loaded.emit(raw_user)
             except ValueError as error:
                 self.profile_label.setText(str(error))
         elif request_id == self._pending_logout:
@@ -359,7 +453,7 @@ class QuestionDialog(QDialog):
         self.setWindowTitle("Sửa câu hỏi" if question else "Thêm câu hỏi")
         self.resize(640, 580)
         layout = QVBoxLayout(self)
-        title = QLabel("Cập nhật câu hỏi")
+        title = QLabel("Cập nhật câu hỏi" if question else "Thêm câu hỏi mới")
         title.setObjectName("pageTitle")
         layout.addWidget(title)
         form = QFormLayout()
@@ -481,8 +575,10 @@ class QuestionBankPage(QWidget):
         self.difficulty.addItem("Dễ", "easy")
         self.difficulty.addItem("Trung bình", "medium")
         self.difficulty.addItem("Khó", "hard")
+        self.difficulty.currentIndexChanged.connect(self._apply_filters)
         self.include_inactive = QCheckBox("Hiện câu đã disable")
         self.include_inactive.setChecked(True)
+        self.include_inactive.toggled.connect(self._apply_filters)
         refresh = SecondaryButton("Lọc")
         refresh.clicked.connect(self._apply_filters)
         filter_layout.addWidget(self.query, 3)
@@ -500,6 +596,8 @@ class QuestionBankPage(QWidget):
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(42)
+        self.table.verticalHeader().setMinimumSectionSize(42)
         self.table.horizontalHeader().setStretchLastSection(True)
         root.addWidget(self.table, 1)
         pagination = QHBoxLayout()
@@ -712,12 +810,14 @@ class QuestionBankPage(QWidget):
         self.table.setRowCount(len(self.questions))
         for row, question in enumerate(self.questions):
             content = str(question.get("content", ""))
+            raw_idx = question.get("correct_option_index")
+            correct_letter = chr(65 + raw_idx) if isinstance(raw_idx, int) and 0 <= raw_idx <= 3 else "?"
             values = [
                 str(question.get("id", "")),
                 content[:90] + ("…" if len(content) > 90 else ""),
                 str(question.get("topic", "")),
                 str(question.get("difficulty", "")),
-                chr(65 + int(question.get("correct_option_index", 0))),
+                correct_letter,
                 "Hoạt động" if question.get("is_active") else "Đã disable",
             ]
             for column, value in enumerate(values):

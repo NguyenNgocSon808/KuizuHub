@@ -22,12 +22,35 @@ class _TcpRequestWorker(QObject):
         self._client = NetworkClient(host, port, timeout)
         self._client.on_event = self.event_received.emit
         self._timer = None
+        self._heartbeat_timer = None
+        self._active_token: str | None = None
 
     @Slot()
     def start_polling(self) -> None:
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.poll_events)
         self._timer.start(200)
+        # Keep the persistent TCP connection alive below the server's 300s SO_RCVTIMEO
+        # so push events (room start/end, auto-submit) keep arriving while idle.
+        self._heartbeat_timer = QTimer(self)
+        self._heartbeat_timer.timeout.connect(self.send_heartbeat)
+        self._heartbeat_timer.start(60_000)
+
+    @Slot(str, int)
+    def set_endpoint(self, host: str, port: int) -> None:
+        try:
+            self._client.set_endpoint(host, port)
+        except ValueError:
+            pass
+
+    @Slot()
+    def send_heartbeat(self) -> None:
+        if not self._client.connected or not self._active_token:
+            return
+        try:
+            self._client.request("PING", {}, token=self._active_token)
+        except NetworkClientError:
+            self._client.close()
 
     @Slot()
     def poll_events(self) -> None:
@@ -56,12 +79,22 @@ class _TcpRequestWorker(QObject):
         except NetworkClientError as error:
             self.request_failed.emit(request_id, str(error))
             return
+        if isinstance(response, dict) and response.get("type") == "OK":
+            if request_type == "LOGIN":
+                data = response.get("data")
+                if isinstance(data, dict) and isinstance(data.get("token"), str):
+                    self._active_token = data["token"]
+            elif request_type == "LOGOUT":
+                self._active_token = None
         self.response_received.emit(request_id, response)
 
     @Slot()
     def close(self) -> None:
         if self._timer:
             self._timer.stop()
+        if self._heartbeat_timer:
+            self._heartbeat_timer.stop()
+        self._active_token = None
         self._client.close()
 
 
@@ -78,10 +111,13 @@ class PhaseOneApiService(QObject):
     request_failed = Signal(str, str)
     event_received = Signal(object)
     _submit = Signal(str, str, object, object)
+    _endpoint_changed = Signal(str, int)
     _shutdown = Signal()
 
     def __init__(self, host: str = "127.0.0.1", port: int = 5050, timeout: float = 3.0) -> None:
         super().__init__()
+        self._host = host
+        self._port = port
         self._token: str | None = None
         self._pending_types: dict[str, str] = {}
         self._thread = QThread(self)
@@ -89,12 +125,29 @@ class PhaseOneApiService(QObject):
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.start_polling)
         self._submit.connect(self._worker.execute, Qt.QueuedConnection)
+        self._endpoint_changed.connect(self._worker.set_endpoint, Qt.QueuedConnection)
         self._shutdown.connect(self._worker.close, Qt.QueuedConnection)
         self._worker.response_received.connect(self._handle_response)
         self._worker.request_failed.connect(self._handle_transport_failure)
         self._worker.event_received.connect(self.event_received)
         self._thread.finished.connect(self._worker.deleteLater)
         self._thread.start()
+
+    @property
+    def host(self) -> str:
+        return self._host
+
+    @property
+    def port(self) -> int:
+        return self._port
+
+    def set_endpoint(self, host: str, port: int) -> None:
+        clean_host = host.strip()
+        if not clean_host or not (1 <= port <= 65535):
+            raise ValueError("Host hoặc port không hợp lệ.")
+        self._host = clean_host
+        self._port = port
+        self._endpoint_changed.emit(clean_host, port)
 
     @property
     def token(self) -> str | None:
@@ -133,6 +186,9 @@ class PhaseOneApiService(QObject):
 
     def get_my_profile(self) -> str:
         return self.request("GET_MY_PROFILE", {}, authenticated=True)
+
+    def get_my_active_exam(self) -> str:
+        return self.request("GET_MY_ACTIVE_EXAM", {}, authenticated=True)
 
     def update_my_profile(
         self,

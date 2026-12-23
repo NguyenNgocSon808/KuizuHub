@@ -62,6 +62,19 @@ def _format_duration(seconds: object) -> str:
     return f"{value // 60} phút {value % 60:02d}s"
 
 
+DEFAULT_TOPICS = ("TCP Socket", "UDP", "DNS")
+
+
+def _make_topic_combo(default_text: str = "TCP Socket") -> QComboBox:
+    combo = QComboBox()
+    combo.setEditable(True)
+    combo.addItems(list(DEFAULT_TOPICS))
+    combo.setCurrentText(default_text)
+    if combo.lineEdit() is not None:
+        combo.lineEdit().setPlaceholderText("Chọn hoặc nhập chủ đề")
+    return combo
+
+
 class CreateRoomDialog(QDialog):
     """Build a validated CREATE_ROOM payload without guessing question rules."""
 
@@ -69,7 +82,7 @@ class CreateRoomDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Tạo phòng thi")
         self.setMinimumWidth(620)
-        self._rules: list[tuple[QFrame, QLineEdit, QComboBox, QSpinBox]] = []
+        self._rules: list[tuple[QFrame, QComboBox, QComboBox, QSpinBox]] = []
         root = QVBoxLayout(self)
         form = QFormLayout()
         self.name = QLineEdit()
@@ -105,8 +118,8 @@ class CreateRoomDialog(QDialog):
         frame.setObjectName("sectionCard")
         row = QHBoxLayout(frame)
         row.setContentsMargins(10, 8, 10, 8)
-        topic = QLineEdit("TCP Socket")
-        topic.setPlaceholderText("Chủ đề")
+        default_topic = DEFAULT_TOPICS[len(self._rules) % len(DEFAULT_TOPICS)]
+        topic = _make_topic_combo(default_topic)
         difficulty = QComboBox()
         difficulty.addItem("Dễ", "easy")
         difficulty.addItem("Trung bình", "medium")
@@ -135,7 +148,7 @@ class CreateRoomDialog(QDialog):
         rules: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
         for _frame, topic, difficulty, quantity in self._rules:
-            topic_value = topic.text().strip()
+            topic_value = topic.currentText().strip()
             difficulty_value = str(difficulty.currentData())
             key = (topic_value, difficulty_value)
             if not topic_value:
@@ -193,6 +206,23 @@ class LiveRoomsPage(QWidget):
             create.clicked.connect(self._create_room)
             header.addWidget(create)
         root.addLayout(header)
+        filters = QFrame()
+        filters.setObjectName("sectionCard")
+        filter_row = QHBoxLayout(filters)
+        filter_row.setContentsMargins(12, 8, 12, 8)
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("Tìm theo tên phòng hoặc chủ phòng…")
+        self.search_input.setClearButtonEnabled(True)
+        self.search_input.textChanged.connect(self._render)
+        self.status_filter = QComboBox()
+        self.status_filter.addItem("Mọi trạng thái", "")
+        self.status_filter.addItem("Chờ", "WAITING")
+        self.status_filter.addItem("Đang diễn ra", "RUNNING")
+        self.status_filter.addItem("Đã kết thúc", "ENDED")
+        self.status_filter.currentIndexChanged.connect(self._render)
+        filter_row.addWidget(self.search_input, 3)
+        filter_row.addWidget(self.status_filter, 1)
+        root.addWidget(filters)
         self.notice = QLabel("Đang tải phòng…")
         self.notice.setObjectName("subtle")
         root.addWidget(self.notice)
@@ -251,13 +281,31 @@ class LiveRoomsPage(QWidget):
             self._pending[self.service.end_room(room_id)] = "end"
             self.notice.setText("Đang kết thúc phòng…")
 
+    def _filtered_rooms(self) -> list[dict[str, Any]]:
+        query = self.search_input.text().strip().lower()
+        status_want = str(self.status_filter.currentData() or "")
+        matched = []
+        for room in self.rooms:
+            if status_want and str(room.get("status", "")) != status_want:
+                continue
+            if query:
+                haystack = f"{room.get('name', '')} {room.get('owner_name', '')}".lower()
+                if query not in haystack:
+                    continue
+            matched.append(room)
+        return matched
+
     def _render(self) -> None:
-        self.table.setRowCount(len(self.rooms))
+        visible_rooms = self._filtered_rooms()
+        self.table.setRowCount(len(visible_rooms))
         status_column_width = 0
         action_column_width = 0
-        for row, room in enumerate(self.rooms):
+        for row, room in enumerate(visible_rooms):
             room_id = _safe_int(room.get("id"))
             status = str(room.get("status", "WAITING"))
+            is_owner = _safe_int(room.get("owner_id")) == self.user.id
+            has_state_key = "participant_state" in room
+            participant_state = room.get("participant_state") if has_state_key else None
             values = [
                 str(room.get("name", "")),
                 str(room.get("owner_name", "")),
@@ -279,28 +327,61 @@ class LiveRoomsPage(QWidget):
             action_layout.setContentsMargins(8, 2, 8, 2)
             action_layout.setSpacing(8)
             if status == "WAITING":
-                if _safe_int(room.get("owner_id")) == self.user.id:
+                if is_owner:
                     button = PrimaryButton("Bắt đầu")
                     button.clicked.connect(lambda _checked=False, rid=room_id: self._start(rid))
+                    action_layout.addWidget(button)
+                    if not has_state_key or participant_state is None:
+                        join_btn = SecondaryButton("Tham gia")
+                        join_btn.clicked.connect(lambda _checked=False, rid=room_id: self._join(rid))
+                        action_layout.addWidget(join_btn)
+                    lobby = SecondaryButton("Sảnh chờ")
+                    lobby.clicked.connect(lambda _checked=False, rid=room_id: self.lobby_requested.emit(rid))
+                    action_layout.addWidget(lobby)
+                elif participant_state == "JOINED":
+                    joined_btn = SecondaryButton("Đã tham gia")
+                    joined_btn.setEnabled(False)
+                    action_layout.addWidget(joined_btn)
+                    lobby = PrimaryButton("Sảnh chờ")
+                    lobby.clicked.connect(lambda _checked=False, rid=room_id: self.lobby_requested.emit(rid))
+                    action_layout.addWidget(lobby)
                 else:
                     button = PrimaryButton("Tham gia")
                     button.clicked.connect(lambda _checked=False, rid=room_id: self._join(rid))
-                action_layout.addWidget(button)
-                lobby = SecondaryButton("Sảnh chờ")
-                lobby.clicked.connect(lambda _checked=False, rid=room_id: self.lobby_requested.emit(rid))
-                action_layout.addWidget(lobby)
+                    action_layout.addWidget(button)
+                    if not has_state_key:
+                        lobby = SecondaryButton("Sảnh chờ")
+                        lobby.clicked.connect(lambda _checked=False, rid=room_id: self.lobby_requested.emit(rid))
+                        action_layout.addWidget(lobby)
             elif status == "RUNNING":
-                if _safe_int(room.get("owner_id")) == self.user.id:
+                if is_owner:
                     button = SecondaryButton("Kết thúc phòng")
                     button.clicked.connect(lambda _checked=False, rid=room_id: self._end(rid))
-                else:
+                    action_layout.addWidget(button)
+                    if participant_state == "IN_PROGRESS":
+                        exam_btn = PrimaryButton("Vào thi")
+                        exam_btn.clicked.connect(lambda _checked=False, rid=room_id: self.exam_requested.emit(rid))
+                        action_layout.addWidget(exam_btn)
+                    lobby = SecondaryButton("Sảnh chờ")
+                    lobby.clicked.connect(lambda _checked=False, rid=room_id: self.lobby_requested.emit(rid))
+                    action_layout.addWidget(lobby)
+                elif not has_state_key or participant_state == "IN_PROGRESS":
                     button = PrimaryButton("Vào thi")
                     button.clicked.connect(lambda _checked=False, rid=room_id: self.exam_requested.emit(rid))
-                action_layout.addWidget(button)
+                    action_layout.addWidget(button)
+                elif participant_state in {"SUBMITTED", "AUTO_SUBMITTED"}:
+                    done_btn = SecondaryButton("Đã nộp bài")
+                    done_btn.setEnabled(False)
+                    action_layout.addWidget(done_btn)
+                else:
+                    closed_btn = SecondaryButton("Đang thi")
+                    closed_btn.setEnabled(False)
+                    action_layout.addWidget(closed_btn)
             elif status == "ENDED":
-                button = SecondaryButton("Kết quả")
-                button.clicked.connect(lambda _checked=False, rid=room_id: self.results_requested.emit(rid))
-                action_layout.addWidget(button)
+                if is_owner or not has_state_key or participant_state is not None:
+                    button = SecondaryButton("Kết quả")
+                    button.clicked.connect(lambda _checked=False, rid=room_id: self.results_requested.emit(rid))
+                    action_layout.addWidget(button)
                 leaderboard = SecondaryButton("BXH")
                 leaderboard.clicked.connect(lambda _checked=False, rid=room_id: self.leaderboard_requested.emit(rid))
                 action_layout.addWidget(leaderboard)
@@ -309,13 +390,15 @@ class LiveRoomsPage(QWidget):
             action_cell.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             action_column_width = max(action_column_width, action_cell.sizeHint().width() + 16)
             self.table.setCellWidget(row, 5, action_cell)
-            # Button cells have a larger minimum height than plain table text.
-            # Set it explicitly so Qt does not clip their labels or the status badge.
             self.table.setRowHeight(row, 46)
         self.table.resizeColumnsToContents()
-        self.table.setColumnWidth(0, max(260, self.table.columnWidth(0)))
+        self.table.setColumnWidth(0, max(240, self.table.columnWidth(0)))
         self.table.setColumnWidth(2, max(112, status_column_width))
-        self.table.setColumnWidth(5, max(188, action_column_width))
+        self.table.setColumnWidth(5, max(220, action_column_width))
+        if len(visible_rooms) != len(self.rooms):
+            self.notice.setText(f"Hiển thị {len(visible_rooms)}/{len(self.rooms)} phòng theo bộ lọc.")
+        else:
+            self.notice.setText(f"Có {len(self.rooms)} phòng.")
 
     def _on_success(self, request_id: str, response: object) -> None:
         action = self._pending.pop(request_id, None)
@@ -368,7 +451,7 @@ class LivePracticePage(QWidget):
         form_card = QFrame()
         form_card.setObjectName("sectionCard")
         form = QFormLayout(form_card)
-        self.topic = QLineEdit("TCP Socket")
+        self.topic = _make_topic_combo("TCP Socket")
         self.difficulty = QComboBox()
         self.difficulty.addItem("Dễ", "easy")
         self.difficulty.addItem("Trung bình", "medium")
@@ -396,7 +479,7 @@ class LivePracticePage(QWidget):
         self.service.request_failed.connect(self._on_failure)
 
     def _start(self) -> None:
-        topic = self.topic.text().strip()
+        topic = self.topic.currentText().strip()
         if not topic:
             self.notice.setText("Chủ đề là bắt buộc.")
             return
@@ -459,6 +542,7 @@ class LiveExamPage(QWidget):
         self._expired = False
         self._finished = False
         self._answer_group = QButtonGroup(self)
+        self._nav_buttons: list[QPushButton] = []
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         root = QVBoxLayout(self)
@@ -467,6 +551,9 @@ class LiveExamPage(QWidget):
         self.title = QLabel("Làm bài")
         self.title.setObjectName("pageTitle")
         header.addWidget(self.title, 1)
+        self.progress_label = QLabel()
+        self.progress_label.setObjectName("subtle")
+        header.addWidget(self.progress_label)
         self.countdown = QLabel()
         self.countdown.setObjectName("sectionTitle")
         header.addWidget(self.countdown)
@@ -476,10 +563,29 @@ class LiveExamPage(QWidget):
         self.notice.setWordWrap(True)
         root.addWidget(self.notice)
         body = QHBoxLayout()
+        nav_panel = QFrame()
+        nav_panel.setObjectName("sectionCard")
+        nav_panel.setFixedWidth(220)
+        nav_layout = QVBoxLayout(nav_panel)
+        nav_layout.setContentsMargins(10, 10, 10, 10)
+        nav_layout.setSpacing(8)
+        nav_layout.addWidget(QLabel("Danh sách câu hỏi", objectName="sectionTitle"))
         self.navigator = QComboBox()
-        self.navigator.setMinimumWidth(120)
         self.navigator.currentIndexChanged.connect(self._select_question)
-        body.addWidget(self.navigator, 1)
+        nav_layout.addWidget(self.navigator)
+        nav_grid_host = QWidget()
+        self._nav_grid = QGridLayout(nav_grid_host)
+        self._nav_grid.setContentsMargins(0, 4, 0, 4)
+        self._nav_grid.setSpacing(6)
+        nav_scroll = QScrollArea()
+        nav_scroll.setWidgetResizable(True)
+        nav_scroll.setWidget(nav_grid_host)
+        nav_layout.addWidget(nav_scroll, 1)
+        legend = QLabel("Xanh: đã lưu · Vàng: đang lưu\nĐỏ: cần lưu lại")
+        legend.setObjectName("caption")
+        legend.setWordWrap(True)
+        nav_layout.addWidget(legend)
+        body.addWidget(nav_panel)
         content = QFrame()
         content.setObjectName("sectionCard")
         self.content_layout = QVBoxLayout(content)
@@ -494,13 +600,19 @@ class LiveExamPage(QWidget):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(content)
-        body.addWidget(scroll, 5)
+        body.addWidget(scroll, 1)
         root.addLayout(body, 1)
         footer = QHBoxLayout()
         self.back_button = SecondaryButton("← Danh sách phòng")
         self.back_button.clicked.connect(self.back_requested)
         footer.addWidget(self.back_button)
         footer.addStretch()
+        self.prev_button = SecondaryButton("← Câu trước")
+        self.prev_button.clicked.connect(lambda: self._select_question(self.current_index - 1))
+        footer.addWidget(self.prev_button)
+        self.next_button = SecondaryButton("Câu sau →")
+        self.next_button.clicked.connect(lambda: self._select_question(self.current_index + 1))
+        footer.addWidget(self.next_button)
         self.retry_button = SecondaryButton("Lưu lại đáp án")
         self.retry_button.clicked.connect(self._retry_answer)
         self.retry_button.hide()
@@ -511,6 +623,49 @@ class LiveExamPage(QWidget):
         root.addLayout(footer)
         self.service.request_succeeded.connect(self._on_success)
         self.service.request_failed.connect(self._on_failure)
+
+    def is_active_unsubmitted(self) -> bool:
+        return bool(self.questions) and not self._finished and self._submit_request is None
+
+    def _rebuild_nav_grid(self) -> None:
+        while self._nav_grid.count():
+            item = self._nav_grid.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+        self._nav_buttons = []
+        for idx in range(len(self.questions)):
+            btn = QPushButton(f"{idx + 1:02d}")
+            btn.setObjectName("questionNumber")
+            btn.setCheckable(True)
+            btn.clicked.connect(lambda _checked=False, target=idx: self._select_question(target))
+            self._nav_grid.addWidget(btn, idx // 4, idx % 4)
+            self._nav_buttons.append(btn)
+        self._nav_grid.setRowStretch((len(self.questions) // 4) + 1, 1)
+        self._refresh_nav_styles()
+
+    def _refresh_nav_styles(self) -> None:
+        saved_total = 0
+        for idx, question in enumerate(self.questions):
+            qid = _safe_int(question.get("id"))
+            pending = any(pid == qid for pid, _ in self._pending_saves.values())
+            is_saved = qid in self.answers and self.saved_answers.get(qid) == self.answers[qid]
+            if is_saved:
+                saved_total += 1
+            if idx < len(self._nav_buttons):
+                btn = self._nav_buttons[idx]
+                btn.setChecked(idx == self.current_index)
+                if pending:
+                    btn.setStyleSheet("background:#FEF3C7;color:#92400E;border:1px solid #F59E0B;border-radius:7px;padding:6px;font-weight:700;")
+                elif is_saved:
+                    border = "2px solid #1E3A8A" if idx == self.current_index else "1px solid #2563EB"
+                    btn.setStyleSheet(f"background:#2563EB;color:#FFFFFF;border:{border};border-radius:7px;padding:6px;font-weight:700;")
+                elif qid in self.answers:
+                    btn.setStyleSheet("background:#FEE2E2;color:#B91C1C;border:2px solid #DC2626;border-radius:7px;padding:6px;font-weight:700;")
+                elif idx == self.current_index:
+                    btn.setStyleSheet("background:#EFF6FF;color:#1D4ED8;border:2px solid #2563EB;border-radius:7px;padding:6px;font-weight:700;")
+                else:
+                    btn.setStyleSheet("")
+        self.progress_label.setText(f"Đã lưu: {saved_total}/{len(self.questions)} câu  ·  ")
 
     def load_exam(self, data: dict[str, Any], *, practice: bool) -> None:
         raw_questions = data.get("questions")
@@ -553,6 +708,7 @@ class LiveExamPage(QWidget):
         self.navigator.blockSignals(False)
         self.current_index = 0
         self.submit_button.setText("Nộp bài")
+        self._rebuild_nav_grid()
         self._render_question()
         self._update_controls()
         self.notice.setText("Chọn đáp án để tự động lưu trên server.")
@@ -562,8 +718,13 @@ class LiveExamPage(QWidget):
     def _select_question(self, index: int) -> None:
         if 0 <= index < len(self.questions):
             self.current_index = index
+            if self.navigator.currentIndex() != index:
+                self.navigator.blockSignals(True)
+                self.navigator.setCurrentIndex(index)
+                self.navigator.blockSignals(False)
             self._render_question()
             self._update_controls()
+            self._refresh_nav_styles()
 
     def _render_question(self) -> None:
         if not self.questions:
@@ -632,11 +793,14 @@ class LiveExamPage(QWidget):
             if question.get("id") == question_id:
                 self.navigator.setItemText(index, f"Câu {index + 1}{marker}")
                 break
+        self._refresh_nav_styles()
 
     def _update_controls(self) -> None:
         available = bool(self.questions) and self._submit_request is None and not self._finished
         for button in self._answer_group.buttons():
             button.setEnabled(available and not self._expired)
+        self.prev_button.setEnabled(bool(self.questions) and self.current_index > 0)
+        self.next_button.setEnabled(bool(self.questions) and self.current_index + 1 < len(self.questions))
         self.submit_button.setEnabled(available and not self._pending_saves)
         self.retry_button.setVisible(
             available and not self._expired and not self._pending_saves
@@ -689,6 +853,10 @@ class LiveExamPage(QWidget):
             return
         remaining = max(0, ceil(self._deadline - monotonic()))
         self.countdown.setText(f"Còn {remaining // 60:02d}:{remaining % 60:02d}")
+        if remaining <= 60:
+            self.countdown.setStyleSheet("color:#DC2626;font-size:17px;font-weight:700;")
+        else:
+            self.countdown.setStyleSheet("")
         if remaining == 0:
             self._expired = True
             self.timer.stop()
@@ -754,19 +922,24 @@ class LiveExamPage(QWidget):
 class LiveLobbyDialog(QDialog):
     """Refreshable waiting-room view for an owner or an already joined user."""
 
-    def __init__(self, service: PhaseOneApiService, data: dict[str, Any], parent: QWidget | None = None) -> None:
+    enter_exam_requested = Signal(int)
+    start_room_requested = Signal(int)
+
+    def __init__(self, service: PhaseOneApiService, data: dict[str, Any], parent: QWidget | None = None, *, user_id: int = 0) -> None:
         super().__init__(parent)
         self.service = service
+        self.user_id = user_id
         self.room_id = _safe_int((data.get("room") or {}).get("id") if isinstance(data.get("room"), dict) else 0)
         self._pending: set[str] = set()
         self.setWindowTitle("Sảnh chờ")
-        self.setMinimumSize(520, 360)
+        self.setMinimumSize(540, 380)
         root = QVBoxLayout(self)
         self.title = QLabel()
         self.title.setObjectName("pageTitle")
         root.addWidget(self.title)
         self.detail = QLabel()
         self.detail.setObjectName("subtle")
+        self.detail.setWordWrap(True)
         root.addWidget(self.detail)
         self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(["ID", "Người tham gia", "Trạng thái"])
@@ -774,15 +947,37 @@ class LiveLobbyDialog(QDialog):
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setStretchLastSection(True)
         root.addWidget(self.table, 1)
-        buttons = QDialogButtonBox(QDialogButtonBox.Close)
-        refresh = buttons.addButton("Làm mới", QDialogButtonBox.ActionRole)
+        actions = QHBoxLayout()
+        self.start_room_button = PrimaryButton("Bắt đầu phòng")
+        self.start_room_button.clicked.connect(self._on_start_room_clicked)
+        self.start_room_button.hide()
+        actions.addWidget(self.start_room_button)
+        self.enter_exam_button = PrimaryButton("Vào làm bài ngay")
+        self.enter_exam_button.clicked.connect(self._on_enter_exam_clicked)
+        self.enter_exam_button.hide()
+        actions.addWidget(self.enter_exam_button)
+        actions.addStretch()
+        refresh = SecondaryButton("Làm mới")
         refresh.clicked.connect(self.refresh)
-        buttons.rejected.connect(self.reject)
-        root.addWidget(buttons)
+        actions.addWidget(refresh)
+        close_btn = SecondaryButton("Đóng")
+        close_btn.clicked.connect(self.reject)
+        actions.addWidget(close_btn)
+        root.addLayout(actions)
         self.service.request_succeeded.connect(self._on_success)
         self.service.request_failed.connect(self._on_failure)
         self.service.event_received.connect(self._on_event)
         self.load_data(data)
+
+    def _on_start_room_clicked(self) -> None:
+        if self.room_id > 0:
+            self.start_room_requested.emit(self.room_id)
+            self.accept()
+
+    def _on_enter_exam_clicked(self) -> None:
+        if self.room_id > 0:
+            self.enter_exam_requested.emit(self.room_id)
+            self.accept()
 
     def _on_event(self, event: object) -> None:
         if not self.isVisible() or not isinstance(event, dict):
@@ -796,26 +991,38 @@ class LiveLobbyDialog(QDialog):
     def load_data(self, data: dict[str, Any]) -> None:
         room = data.get("room") if isinstance(data.get("room"), dict) else {}
         self.room_id = _safe_int(room.get("id"), self.room_id)
+        status = str(room.get("status", ""))
+        is_owner = bool(data.get("is_owner"))
         self.title.setText(f"Sảnh chờ · {room.get('name', '')}")
         self.detail.setText(
-            f"Trạng thái: {room.get('status', '')} · "
+            f"Trạng thái: {status} · "
             f"Thời lượng: {_format_duration(room.get('duration_seconds'))}. "
             "Danh sách này được tải từ server."
         )
         raw_participants = data.get("participants")
         participants = raw_participants if isinstance(raw_participants, list) else []
         self.table.setRowCount(len(participants))
+        is_active_participant = False
         for row, participant in enumerate(participants):
             if not isinstance(participant, dict):
                 continue
+            p_uid = _safe_int(participant.get("user_id"))
+            p_state = str(participant.get("state", ""))
+            if self.user_id > 0 and p_uid == self.user_id and p_state in {"JOINED", "IN_PROGRESS"}:
+                is_active_participant = True
             values = [
                 str(participant.get("user_id", "")),
                 str(participant.get("display_name", "")),
-                str(participant.get("state", "")),
+                p_state,
             ]
             for column, value in enumerate(values):
                 self.table.setItem(row, column, QTableWidgetItem(value))
         self.table.resizeColumnsToContents()
+        self.start_room_button.setVisible(status == "WAITING" and is_owner)
+        can_enter_exam = status == "RUNNING" and (is_active_participant or (not is_owner and self.user_id == 0))
+        self.enter_exam_button.setVisible(can_enter_exam)
+        if can_enter_exam:
+            self.detail.setText("Phòng thi đã bắt đầu! Bấm \"Vào làm bài ngay\" để mở đề thi.")
 
     def refresh(self) -> None:
         if self.room_id <= 0:
@@ -987,12 +1194,16 @@ class LiveResultPage(QWidget):
 
 
 class LiveHistoryPage(QWidget):
+    PAGE_SIZE = 20
+
     def __init__(self, service: PhaseOneApiService) -> None:
         super().__init__()
         self.service = service
         self._pending: dict[str, str] = {}
         self._history: list[dict[str, Any]] = []
         self._stats: dict[str, Any] = {}
+        self._offset = 0
+        self._has_more = False
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 8, 8, 8)
         header = QHBoxLayout()
@@ -1026,13 +1237,56 @@ class LiveHistoryPage(QWidget):
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setStretchLastSection(True)
         root.addWidget(self.table, 1)
+        pager = QHBoxLayout()
+        self.prev_page = SecondaryButton("← Trang trước")
+        self.prev_page.clicked.connect(self._prev_page)
+        self.next_page = SecondaryButton("Trang sau →")
+        self.next_page.clicked.connect(self._next_page)
+        pager.addWidget(self.prev_page)
+        pager.addWidget(self.next_page)
+        pager.addStretch()
+        root.addLayout(pager)
         self.service.request_succeeded.connect(self._on_success)
         self.service.request_failed.connect(self._on_failure)
 
     def refresh(self) -> None:
+        self._offset = 0
+        self._load_page()
+
+    def _load_page(self) -> None:
         self._pending[self.service.get_my_stats()] = "stats"
-        self._pending[self.service.get_my_history(limit=50)] = "history"
+        self._pending[self.service.get_my_history(limit=self.PAGE_SIZE, offset=self._offset)] = "history"
         self.notice.setText("Đang tải lịch sử và thống kê…")
+
+    def _prev_page(self) -> None:
+        if self._offset >= self.PAGE_SIZE:
+            self._offset -= self.PAGE_SIZE
+            self._load_page()
+
+    def _next_page(self) -> None:
+        if self._has_more:
+            self._offset += self.PAGE_SIZE
+            self._load_page()
+
+    @staticmethod
+    def aggregate_topic_accuracy(buckets: list[dict[str, Any]]) -> tuple[list[str], list[float]]:
+        totals: dict[str, list[int]] = {}
+        for bucket in buckets:
+            if not isinstance(bucket, dict):
+                continue
+            topic = str(bucket.get("topic") or "Khác")
+            correct = _safe_int(bucket.get("correct_count"))
+            total = _safe_int(bucket.get("total"))
+            if total <= 0:
+                continue
+            pair = totals.setdefault(topic, [0, 0])
+            pair[0] += correct
+            pair[1] += total
+        if not totals:
+            return ["Chưa có dữ liệu"], [0.0]
+        labels = list(totals.keys())
+        values = [round(100.0 * totals[label][0] / totals[label][1], 1) for label in labels]
+        return labels, values
 
     def _render(self) -> None:
         self.metric_attempts.set_value(str(_safe_int(self._stats.get("attempts"))))
@@ -1042,39 +1296,39 @@ class LiveHistoryPage(QWidget):
         self.table.setRowCount(len(self._history))
         for row, attempt in enumerate(self._history):
             cells = [
-                str(attempt.get("kind", "")), str(attempt.get("title", "")), str(attempt.get("topic", "")),
-                str(attempt.get("difficulty", "")),
+                str(attempt.get("kind", "")), str(attempt.get("title", "")), str(attempt.get("topic") or "—"),
+                str(attempt.get("difficulty") or "—"),
                 f"{_safe_int(attempt.get('correct_count'))}/{_safe_int(attempt.get('total'))}",
                 f"{_safe_float(attempt.get('score')):.2f}", str(attempt.get("completed_at", "")),
             ]
             for column, text in enumerate(cells):
                 self.table.setItem(row, column, QTableWidgetItem(text))
         self.table.resizeColumnsToContents()
+        self.prev_page.setEnabled(self._offset > 0)
+        self.next_page.setEnabled(self._has_more)
+
         score_axis = self.score_chart.axes()
         ordered = list(reversed(self._history))
         scores = [_safe_float(attempt.get("score")) for attempt in ordered]
-        score_axis.plot(range(1, len(scores) + 1), scores, marker="o", color="#2563EB")
+        if scores:
+            score_axis.plot(range(1, len(scores) + 1), scores, marker="o", color="#2563EB")
+        else:
+            score_axis.text(0.5, 0.5, "Chưa có dữ liệu điểm", ha="center", va="center", color="#64748B", transform=score_axis.transAxes)
         score_axis.set_ylim(0, 10.5)
         score_axis.set_title("Điểm theo thời gian")
         score_axis.set_xlabel("Bài làm")
         score_axis.set_ylabel("Điểm / 10")
         self.score_chart.draw_idle()
+
         topic_axis = self.topic_chart.axes()
         raw_buckets = self._stats.get("by_topic")
         buckets = raw_buckets if isinstance(raw_buckets, list) else []
-        grouped: dict[str, list[float]] = {}
-        for bucket in buckets:
-            if not isinstance(bucket, dict):
-                continue
-            topic = str(bucket.get("topic", "Khác"))
-            grouped.setdefault(topic, []).append(_safe_float(bucket.get("accuracy_percent")))
-        labels = list(grouped) or ["Chưa có dữ liệu"]
-        values = [sum(grouped[label]) / len(grouped[label]) for label in grouped] or [0.0]
+        labels, values = self.aggregate_topic_accuracy(buckets)
         topic_axis.bar(labels, values, color="#16A34A")
         topic_axis.set_ylim(0, 100)
         topic_axis.set_title("Tỷ lệ đúng theo chủ đề")
         topic_axis.set_ylabel("% đúng")
-        topic_axis.tick_params(axis="x", rotation=20)
+        topic_axis.tick_params(axis="x", rotation=18)
         self.topic_chart.draw_idle()
 
     def _on_success(self, request_id: str, response: object) -> None:
@@ -1090,9 +1344,10 @@ class LiveHistoryPage(QWidget):
                 if not isinstance(raw_history, list) or not all(isinstance(item, dict) for item in raw_history):
                     raise ValueError("Server trả về lịch sử không hợp lệ.")
                 self._history = raw_history
+                self._has_more = bool(data.get("has_more"))
             self._render()
             if not self._pending:
-                self.notice.setText(f"Đã tải {len(self._history)} bài làm.")
+                self.notice.setText(f"Hiển thị {len(self._history)} bài làm (từ mục {self._offset + 1}).")
         except ValueError as error:
             self.notice.setText(str(error))
 
@@ -1119,7 +1374,7 @@ class LiveProfilePage(QWidget):
         form = QFormLayout(card)
         self.username = QLabel(user.username)
         self.role = QLabel(user.role)
-        self.display_name = QLineEdit(user.username)
+        self.display_name = QLineEdit(user.label)
         self.current_password = QLineEdit()
         self.current_password.setEchoMode(QLineEdit.Password)
         self.current_password.setPlaceholderText("Chỉ cần khi đổi mật khẩu")
@@ -1285,6 +1540,8 @@ class LiveMainWindow(QMainWindow):
         self.pages = QStackedWidget()
         self.dashboard = LiveDashboardPage(self.service, user)
         self.dashboard.open_questions.connect(lambda: self.show_page("questions"))
+        self.dashboard.resume_exam.connect(self._request_exam)
+        self.dashboard.profile_loaded.connect(self._on_profile_updated)
         self.dashboard.logged_out.connect(self._on_logged_out)
         self.rooms = LiveRoomsPage(self.service, user)
         self.practice = LivePracticePage(self.service)
@@ -1324,6 +1581,11 @@ class LiveMainWindow(QMainWindow):
         self.result.practice_requested.connect(lambda: self.show_page("practice"))
         self.profile.profile_updated.connect(self._on_profile_updated)
         self.show_page("dashboard")
+        self._check_active_exam()
+
+    def _check_active_exam(self) -> None:
+        if hasattr(self.service, "get_my_active_exam"):
+            self._main_pending[self.service.get_my_active_exam()] = "active_exam"
 
     def _sidebar(self, user: LiveUser) -> QFrame:
         sidebar = QFrame()
@@ -1335,8 +1597,9 @@ class LiveMainWindow(QMainWindow):
         brand.setObjectName("brand")
         layout.addWidget(brand)
         layout.addSpacing(24)
-        self.identity = QLabel(f"@{user.username}\n{user.role}")
+        self.identity = QLabel(f"{user.label}\n@{user.username} · {user.role}")
         self.identity.setObjectName("sideUser")
+        self.identity.setWordWrap(True)
         layout.addWidget(self.identity)
         layout.addSpacing(16)
         self.nav_buttons: dict[str, QPushButton] = {}
@@ -1357,7 +1620,7 @@ class LiveMainWindow(QMainWindow):
             layout.addWidget(button)
             self.nav_buttons[key] = button
         layout.addStretch()
-        note = QLabel("Phase 2–3\nTCP thật · không mock")
+        note = QLabel("TCP thật · không mock")
         note.setObjectName("caption")
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -1372,16 +1635,35 @@ class LiveMainWindow(QMainWindow):
         self.page_title.setObjectName("sectionTitle")
         layout.addWidget(self.page_title)
         layout.addStretch()
-        layout.addWidget(UserAvatar(user.username, 34))
-        identity = QLabel(f"@{user.username}\n{user.role}")
-        identity.setObjectName("caption")
-        layout.addWidget(identity)
+        self.topbar_avatar = UserAvatar(user.label, 34)
+        layout.addWidget(self.topbar_avatar)
+        self.topbar_identity = QLabel(f"{user.label}\n@{user.username} · {user.role}")
+        self.topbar_identity.setObjectName("caption")
+        layout.addWidget(self.topbar_identity)
         return topbar
 
     def show_page(self, key: str) -> None:
         page = self.page_map.get(key)
         if page is None:
             return
+        if (
+            self.pages.currentWidget() is self.exam
+            and page is not self.exam
+            and page is not self.result
+            and self.exam.is_active_unsubmitted()
+        ):
+            answer = QMessageBox.question(
+                self,
+                "Rời màn hình làm bài?",
+                "Bạn đang có bài làm chưa nộp. Các đáp án đã chọn đều đã lưu trên server; "
+                "bạn có thể quay lại thi tiếp trước khi hết giờ. Tiếp tục rời khỏi màn hình làm bài?",
+                QMessageBox.Yes | QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                for nav_key, button in self.nav_buttons.items():
+                    button.setChecked(False)
+                return
+            self.exam.stop()
         self.pages.setCurrentWidget(page)
         titles = {
             "dashboard": "Tổng quan", "rooms": "Phòng thi", "practice": "Luyện tập",
@@ -1391,7 +1673,9 @@ class LiveMainWindow(QMainWindow):
         self.page_title.setText(titles.get(key, "KuizuHub"))
         for nav_key, button in self.nav_buttons.items():
             button.setChecked(nav_key == key)
-        if key == "rooms":
+        if key == "dashboard":
+            self._check_active_exam()
+        elif key == "rooms":
             self.rooms.refresh()
         elif key == "history":
             self.history.refresh()
@@ -1424,6 +1708,7 @@ class LiveMainWindow(QMainWindow):
 
     def _show_submission(self, data: object, practice: bool, _room_id: int) -> None:
         if isinstance(data, dict) and self.pages.currentWidget() is self.exam:
+            self.dashboard.set_active_exam(None)
             self.result.show_submission(data, practice=practice)
             self.show_page("result")
 
@@ -1433,7 +1718,12 @@ class LiveMainWindow(QMainWindow):
             return
         try:
             data = _wire_data(response)
-            if action == "exam":
+            if action == "active_exam":
+                active_exam = data.get("active_exam")
+                self.dashboard.set_active_exam(active_exam if isinstance(active_exam, dict) else None)
+                if isinstance(active_exam, dict) and self.pages.currentWidget() is self.dashboard:
+                    show_toast(self, "Phát hiện bài thi đang dở — bấm Tiếp tục làm bài để khôi phục.", "info")
+            elif action == "exam":
                 self.exam.load_exam(data, practice=False)
                 self.show_page("exam")
             elif action == "results":
@@ -1443,7 +1733,14 @@ class LiveMainWindow(QMainWindow):
                 self.result.show_leaderboard(data)
                 self.show_page("result")
             elif action == "lobby":
-                dialog = LiveLobbyDialog(self.service, data, self)
+                dialog = LiveLobbyDialog(
+                    self.service,
+                    data,
+                    self,
+                    user_id=self.user.id if self.user else 0,
+                )
+                dialog.enter_exam_requested.connect(self._request_exam)
+                dialog.start_room_requested.connect(self.rooms._start)
                 dialog.exec()
                 dialog.deleteLater()
         except ValueError as error:
@@ -1451,15 +1748,26 @@ class LiveMainWindow(QMainWindow):
 
     def _on_main_failure(self, request_id: str, message: str) -> None:
         action = self._main_pending.pop(request_id, None)
-        if action is not None:
+        if action is not None and action != "active_exam":
             QMessageBox.warning(self, "Yêu cầu thất bại", message)
 
     def _on_profile_updated(self, raw_user: object) -> None:
         if not isinstance(raw_user, dict) or self.user is None:
             return
         display_name = raw_user.get("display_name")
-        if isinstance(display_name, str) and display_name:
-            self.identity.setText(f"@{display_name}\n{self.user.role}")
+        clean_name = display_name.strip() if isinstance(display_name, str) and display_name.strip() else self.user.username
+        self.user = LiveUser(
+            self.user.id,
+            self.user.username,
+            self.user.role,
+            self.user.created_at,
+            clean_name,
+        )
+        identity_text = f"{self.user.label}\n@{self.user.username} · {self.user.role}"
+        self.identity.setText(identity_text)
+        self.topbar_identity.setText(identity_text)
+        self.topbar_avatar.set_name(self.user.label)
+        self.dashboard.set_display_name(self.user.label)
 
     def _on_logged_out(self) -> None:
         self.exam.stop()
@@ -1467,6 +1775,10 @@ class LiveMainWindow(QMainWindow):
         self.user = None
         self.root.setCurrentWidget(self.auth)
         self.auth.login_password.clear()
+        if self.root.count() > 1:
+            old = self.root.widget(1)
+            self.root.removeWidget(old)
+            old.deleteLater()
 
     def closeEvent(self, event: object) -> None:  # type: ignore[override]
         self.service.close()

@@ -14,6 +14,7 @@ class PracticeMixin:
         topic, difficulty = p.get("topic"), p.get("difficulty")
         if not isinstance(topic, str) or not topic.strip() or difficulty not in ("easy", "medium", "hard"):
             fail("BAD_REQUEST", "Invalid practice topic or difficulty")
+        topic = topic.strip()
         count = require_int(p, "question_count", 1, 20)
         duration = require_int(p, "duration_seconds", 60, 7200)
         available = self.one("SELECT COUNT(*) FROM questions WHERE is_active=1 AND topic=? AND difficulty=?", (topic, difficulty))[0]

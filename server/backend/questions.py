@@ -23,11 +23,11 @@ class QuestionMixin:
             fail("BAD_REQUEST", "Invalid explanation")
 
     def insert_question(self, p):
-        cursor = self.db.execute("INSERT INTO questions(content,topic,difficulty,explanation) VALUES(?,?,?,?)", (p["content"], p["topic"], p["difficulty"], p.get("explanation", "")))
+        cursor = self.db.execute("INSERT INTO questions(content,topic,difficulty,explanation) VALUES(?,?,?,?)", (p["content"].strip(), p["topic"].strip(), p["difficulty"], p.get("explanation", "").strip()))
         qid = cursor.lastrowid
         ids = []
         for i, content in enumerate(p["options"]):
-            option = self.db.execute("INSERT INTO question_options(question_id,label,content,position) VALUES(?,?,?,?)", (qid, "ABCD"[i], content, i + 1))
+            option = self.db.execute("INSERT INTO question_options(question_id,label,content,position) VALUES(?,?,?,?)", (qid, "ABCD"[i], content.strip(), i + 1))
             ids.append(option.lastrowid)
         self.db.execute("UPDATE questions SET correct_option_id=? WHERE id=?", (ids[p["correct_option_index"]], qid))
         return qid
@@ -82,15 +82,16 @@ class QuestionMixin:
             self.validate_question(question)
         with self.transaction():
             if question is not None:
-                self.db.execute("UPDATE questions SET content=?,topic=?,difficulty=?,explanation=? WHERE id=?", (question["content"], question["topic"], question["difficulty"], question.get("explanation", ""), qid))
+                self.db.execute("UPDATE questions SET content=?,topic=?,difficulty=?,explanation=? WHERE id=?", (question["content"].strip(), question["topic"].strip(), question["difficulty"], question.get("explanation", "").strip(), qid))
                 ids = []
                 for i, content in enumerate(question["options"]):
+                    clean_content = content.strip()
                     row = self.one("SELECT id FROM question_options WHERE question_id=? AND position=?", (qid, i + 1))
                     if row:
-                        self.db.execute("UPDATE question_options SET content=? WHERE id=?", (content, row[0]))
+                        self.db.execute("UPDATE question_options SET content=? WHERE id=?", (clean_content, row[0]))
                         ids.append(row[0])
                     else:
-                        ids.append(self.db.execute("INSERT INTO question_options(question_id,label,content,position) VALUES(?,?,?,?)", (qid, "ABCD"[i], content, i + 1)).lastrowid)
+                        ids.append(self.db.execute("INSERT INTO question_options(question_id,label,content,position) VALUES(?,?,?,?)", (qid, "ABCD"[i], clean_content, i + 1)).lastrowid)
                 self.db.execute("UPDATE questions SET correct_option_id=? WHERE id=?", (ids[question["correct_option_index"]], qid))
             if active is not None:
                 self.db.execute("UPDATE questions SET is_active=? WHERE id=?", (active, qid))

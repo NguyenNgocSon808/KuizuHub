@@ -5,7 +5,13 @@ from .common import fail, page, require_int
 class RoomMixin:
 
     def list_rooms(self, user, p, token):
-        rooms = self.rows("SELECT r.id,r.name,r.owner_id,u.username AS owner_name,r.status,r.duration_seconds,r.started_at,r.ended_at,(SELECT COUNT(*) FROM room_participants WHERE room_id=r.id) AS participant_count FROM exam_rooms r JOIN users u ON u.id=r.owner_id ORDER BY r.id DESC")
+        rooms = self.rows(
+            "SELECT r.id,r.name,r.owner_id,u.username AS owner_name,r.status,r.duration_seconds,r.started_at,r.ended_at,"
+            "(SELECT COUNT(*) FROM room_participants WHERE room_id=r.id) AS participant_count,"
+            "(SELECT state FROM room_participants WHERE room_id=r.id AND user_id=?) AS participant_state "
+            "FROM exam_rooms r JOIN users u ON u.id=r.owner_id ORDER BY r.id DESC",
+            (user["id"],),
+        )
         return {"rooms": rooms}
 
     def create_room(self, user, p, token):
@@ -13,29 +19,33 @@ class RoomMixin:
             self.audit_denied(user)
             fail("FORBIDDEN", "Only HOST or ADMIN can create rooms")
         name = p.get("name")
-        if not isinstance(name, str) or not name.strip() or len(name.encode()) > 100:
+        if not isinstance(name, str) or not name.strip() or len(name.strip().encode()) > 100:
             fail("BAD_REQUEST", "Invalid room name")
+        name = name.strip()
         duration = require_int(p, "duration_seconds", 60, 7200)
         rules = p.get("rules")
         if not isinstance(rules, list) or not 1 <= len(rules) <= 16:
             fail("BAD_REQUEST", "rules must contain 1 to 16 items")
+        normalized_rules = []
         seen = set()
         for rule in rules:
             if not isinstance(rule, dict) or not isinstance(rule.get("topic"), str) or not rule["topic"].strip() or rule.get("difficulty") not in ("easy", "medium", "hard"):
                 fail("BAD_REQUEST", "Invalid room rule")
+            topic = rule["topic"].strip()
             quantity = require_int(rule, "quantity", 1, 50)
-            key = (rule["topic"], rule["difficulty"])
+            key = (topic, rule["difficulty"])
             if key in seen:
                 fail("BAD_REQUEST", "Duplicate room rule")
             seen.add(key)
+            normalized_rules.append({"topic": topic, "difficulty": rule["difficulty"], "quantity": quantity})
         with self.transaction():
-            for rule in rules:
+            for rule in normalized_rules:
                 key = (rule["topic"], rule["difficulty"])
                 count = self.one("SELECT COUNT(*) FROM questions WHERE is_active=1 AND topic=? AND difficulty=?", key)[0]
                 if count < rule["quantity"]:
                     fail("CONFLICT", f"Not enough active questions for topic {key[0]}, difficulty {key[1]}: need {rule['quantity']}, available {count}")
             room_id = self.db.execute("INSERT INTO exam_rooms(owner_id,name,duration_seconds) VALUES(?,?,?)", (user["id"], name, duration)).lastrowid
-            for rule in rules:
+            for rule in normalized_rules:
                 self.db.execute("INSERT INTO room_question_rules(room_id,topic,difficulty,quantity) VALUES(?,?,?,?)", (room_id, rule["topic"], rule["difficulty"], rule["quantity"]))
         self.log(user["id"], "ROOM_CREATED", "exam_room", room_id)
         return {"room_id": room_id, "name": name, "status": "WAITING", "duration_seconds": duration}
@@ -118,12 +128,13 @@ class RoomMixin:
         if row is None:
             return {"active_exam": None}
         room = dict(row)
+        remaining = max(0, self.one("SELECT CAST(strftime('%s',ended_at)-strftime('%s','now') AS INTEGER) FROM exam_rooms WHERE id=?", (room["id"],))[0])
         questions = self.exam_questions(room["id"], user["id"])
         for q in questions:
             q["question_id"] = q.pop("id")
             q.pop("selected_option_id")
         answers = self.rows("SELECT question_id,selected_option_id FROM attempt_answers WHERE room_id=? AND user_id=?", (room["id"], user["id"]))
-        return {"active_exam": {"room_id": room["id"], "room_name": room["name"], "started_at": room["started_at"], "ended_at": room["ended_at"], "duration_seconds": room["duration_seconds"], "state": "IN_PROGRESS", "questions": questions, "saved_answers": answers}}
+        return {"active_exam": {"room_id": room["id"], "room_name": room["name"], "started_at": room["started_at"], "ended_at": room["ended_at"], "duration_seconds": room["duration_seconds"], "remaining_seconds": remaining, "state": "IN_PROGRESS", "questions": questions, "saved_answers": answers}}
 
     def save_answer(self, user, p, token):
         room_id, question_id, option_id = (require_int(p, key) for key in ("room_id", "question_id", "option_id"))
@@ -176,7 +187,10 @@ class RoomMixin:
             fail("CONFLICT", "Room is not running")
         for part in self.rows("SELECT user_id FROM room_participants WHERE room_id=? AND state IN ('JOINED','IN_PROGRESS')", (room_id,)):
             self.finish_exam(room_id, part["user_id"], True)
-        self.db.execute("UPDATE exam_rooms SET status='ENDED' WHERE id=?", (room_id,))
+        self.db.execute(
+            "UPDATE exam_rooms SET status='ENDED', ended_at=CASE WHEN ended_at IS NULL OR ended_at>datetime('now') THEN datetime('now') ELSE ended_at END WHERE id=?",
+            (room_id,),
+        )
         self.queue_room_event("EVENT_ROOM_ENDED", room_id)
         self.log(actor, "ROOM_ENDED", "exam_room", room_id)
 

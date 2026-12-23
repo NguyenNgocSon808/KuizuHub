@@ -52,12 +52,39 @@ class NetworkClient:
 
     max_line_bytes = 64 * 1024
     max_response_line_bytes = 8 * 1024 * 1024
+    _IDEMPOTENT_TYPES = frozenset({
+        "PING",
+        "LOGIN",
+        "LOGOUT",
+        "GET_MY_PROFILE",
+        "GET_MY_ACTIVE_EXAM",
+        "LIST_ROOMS",
+        "LIST_QUESTIONS",
+        "GET_ROOM_LOBBY",
+        "GET_EXAM",
+        "SAVE_ANSWER",
+        "SUBMIT_EXAM",
+        "GET_ROOM_RESULTS",
+        "GET_LEADERBOARD",
+        "SAVE_PRACTICE_ANSWER",
+        "SUBMIT_PRACTICE",
+        "GET_MY_HISTORY",
+        "GET_MY_STATS",
+    })
 
     def __init__(self, host: str = "127.0.0.1", port: int = 5050, timeout: float = 3.0) -> None:
         self.host, self.port, self.timeout = host, port, timeout
         self._connection: int | None = None
         self.on_event = None
         self._receive_buffer = None
+
+    def set_endpoint(self, host: str, port: int) -> None:
+        clean_host = host.strip()
+        if not clean_host or not (1 <= port <= 65535):
+            raise ValueError("Host hoặc port không hợp lệ")
+        if clean_host != self.host or port != self.port:
+            self.close()
+            self.host, self.port = clean_host, port
 
     def __enter__(self) -> "NetworkClient":
         return self
@@ -92,26 +119,38 @@ class NetworkClient:
         if len(encoded) > self.max_line_bytes:
             raise NetworkClientError("Request exceeds the 64 KiB NDJSON limit")
         input_buffer = ctypes.create_string_buffer(encoded)
-        try:
-            result = _transport().kz_send(self._ensure_connection(), input_buffer, len(encoded))
-            if result != 0:
-                raise NetworkClientError(f"C transport send failed (code {result})")
-            deadline = time.monotonic() + self.timeout
-            while time.monotonic() < deadline:
-                response = self.receive(max(1, int((deadline - time.monotonic()) * 1000)))
-                if response is None:
-                    continue
-                if str(response.get("type", "")).startswith("EVENT_") and "request_id" not in response:
-                    if self.on_event:
-                        self.on_event(response)
-                    continue
-                if response.get("request_id") != identifier:
-                    raise NetworkClientError("Server response request_id does not match")
-                return response
-            raise NetworkClientError("Server response timed out")
-        except NetworkClientError:
-            self.close()
-            raise
+        for attempt in range(2):
+            reused = self._connection is not None
+            try:
+                result = _transport().kz_send(self._ensure_connection(), input_buffer, len(encoded))
+                if result != 0:
+                    raise NetworkClientError(f"C transport send failed (code {result})")
+                deadline = time.monotonic() + self.timeout
+                while time.monotonic() < deadline:
+                    response = self.receive(max(1, int((deadline - time.monotonic()) * 1000)))
+                    if response is None:
+                        continue
+                    if str(response.get("type", "")).startswith("EVENT_") and "request_id" not in response:
+                        if self.on_event:
+                            self.on_event(response)
+                        continue
+                    if response.get("request_id") != identifier:
+                        raise NetworkClientError("Server response request_id does not match")
+                    return response
+                raise NetworkClientError("Server response timed out")
+            except NetworkClientError as error:
+                self.close()
+                # If a previously idle persistent socket was dropped by the server
+                # (e.g. SO_RCVTIMEO or transient network reset), transparently
+                # reconnect once for send failures or idempotent requests.
+                can_retry = (
+                    attempt == 0
+                    and reused
+                    and ("send failed" in str(error) or message_type in self._IDEMPOTENT_TYPES)
+                )
+                if not can_retry:
+                    raise
+        raise NetworkClientError("Server response timed out")
 
     def receive(self, timeout_ms: int = 0) -> dict[str, Any] | None:
         if self._connection is None:

@@ -24,11 +24,16 @@ class DangerButton(QPushButton):
 
 class UserAvatar(QLabel):
     def __init__(self, name: str, size: int = 36, parent: QWidget | None = None) -> None:
-        super().__init__(name[:1].upper() if name else "?", parent)
+        super().__init__(parent)
         self.setAlignment(Qt.AlignCenter)
         self.setFixedSize(size, size)
         self.setStyleSheet(f"background:#2563EB;color:white;border-radius:{size // 2}px;font-size:{max(12, size // 3)}px;font-weight:700;")
-        self.setToolTip(name)
+        self.set_name(name)
+
+    def set_name(self, name: str) -> None:
+        clean = name.strip() if isinstance(name, str) else ""
+        self.setText(clean[:1].upper() if clean else "?")
+        self.setToolTip(clean or name)
 
 
 class SectionCard(QFrame):
@@ -136,24 +141,48 @@ class ToastNotification(QFrame):
     def __init__(self, parent: QWidget, message: str, kind: str = "success") -> None:
         super().__init__(parent)
         self.setObjectName("toast")
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
         colors = {"success": ("#DCFCE7", "#166534", "✓"), "warning": ("#FEF3C7", "#92400E", "!"), "info": ("#E0F2FE", "#075985", "i")}
         background, text_color, marker = colors.get(kind, colors["success"])
         self.setStyleSheet(f"QFrame#toast{{background:{background};border:1px solid {background};}} QLabel{{color:{text_color};font-weight:600;}}")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 9, 12, 9)
         layout.addWidget(QLabel(marker))
-        layout.addWidget(QLabel(message))
+        text_label = QLabel(message)
+        text_label.setWordWrap(True)
+        text_label.setMaximumWidth(420)
+        layout.addWidget(text_label)
         self.adjustSize()
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.close)
 
-    def show_for(self, milliseconds: int = 2800) -> None:
+    @staticmethod
+    def _reposition_all(parent: QWidget) -> None:
+        active: list[ToastNotification] = [
+            toast for toast in getattr(parent, "_active_toasts", [])
+            if toast is not None and toast.isVisible()
+        ]
+        parent._active_toasts = active  # type: ignore[attr-defined]
+        y_offset = 24
+        for toast in reversed(active):
+            hint = toast.sizeHint()
+            x = max(12, parent.width() - hint.width() - 28)
+            y = max(12, parent.height() - hint.height() - y_offset)
+            toast.move(x, y)
+            y_offset += hint.height() + 10
+
+    def show_for(self, milliseconds: int = 3000) -> None:
         parent = self.parentWidget()
-        if parent:
-            self.move(max(12, parent.width() - self.sizeHint().width() - 28), max(12, parent.height() - self.sizeHint().height() - 28))
+        if parent is not None:
+            active: list[ToastNotification] = list(getattr(parent, "_active_toasts", []))
+            active.append(self)
+            parent._active_toasts = active  # type: ignore[attr-defined]
+            self.destroyed.connect(lambda _obj=None, p=parent: ToastNotification._reposition_all(p))
         self.show()
         self.raise_()
+        if parent is not None:
+            ToastNotification._reposition_all(parent)
         self._timer.start(milliseconds)
 
 
