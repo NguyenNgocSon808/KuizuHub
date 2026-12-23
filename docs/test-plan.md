@@ -1,5 +1,13 @@
 # Kế hoạch kiểm thử KuizuHub
 
+Sau refactor, `make test` chạy gateway C và worker Python thật; client dùng
+thư viện C qua `ctypes`. Xem [kiến trúc](architecture.md). Trên Windows, test
+chờ worker nhả SQLite sau khi gateway bị kết thúc bởi test runner.
+`client/tests/test_c_gateway_integration.py` kiểm tra toàn tuyến C client →
+C gateway → Python worker bằng PING, đăng ký, đăng nhập và LIST_ROOMS.
+`server/tests/test_gateway_worker_failure.py` kiểm tra gateway trả
+`INTERNAL_ERROR` có kiểm soát khi worker không mở được database.
+
 Mọi scenario dưới đây phải dùng C TCP server và client TCP thật. Màn/mock local
 không được dùng làm bằng chứng nghiệm thu.
 
@@ -14,6 +22,8 @@ không được dùng làm bằng chứng nghiệm thu.
    password/hash/token trong response hoặc `activity_logs`.
 
 ## Chặng 2 — phòng thi và kết quả
+
+Test push event qua TCP thật: `python -m pytest client/tests/test_push_events_integration.py -q`; test dùng hai phòng, kiểm tra client phòng khác không nhận sự kiện, và timer tự nộp khi không có request. `client/tests/test_push_event_gui.py` kiểm tra làm mới sảnh theo đúng room ở chế độ offscreen. Cần demo GUI nhiều máy để nghiệm thu.
 
 1. HOST tạo room, hai STUDENT join, mỗi người mở `GET_ROOM_LOBBY`; xác nhận
    lobby hiển thị participant thật từ server.

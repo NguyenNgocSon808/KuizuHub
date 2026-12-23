@@ -616,21 +616,21 @@ class LiveExamPage(QWidget):
         self._pending_saves[request_id] = (question_id, value)
         self._update_answer_marker(question_id)
         self._update_controls()
-        self.notice.setText("?ang l?u ??p ?n?")
+        self.notice.setText("Đang lưu đáp án…")
 
     def _update_answer_marker(self, question_id: int) -> None:
         pending = any(qid == question_id for qid, _ in self._pending_saves.values())
         if pending:
-            marker = " ?"
+            marker = " ⏳"
         elif question_id not in self.answers:
             marker = ""
         elif self.saved_answers.get(question_id) == self.answers[question_id]:
-            marker = " ?"
+            marker = " ✓"
         else:
             marker = " !"
         for index, question in enumerate(self.questions):
             if question.get("id") == question_id:
-                self.navigator.setItemText(index, f"C?u {index + 1}{marker}")
+                self.navigator.setItemText(index, f"Câu {index + 1}{marker}")
                 break
 
     def _update_controls(self) -> None:
@@ -664,11 +664,11 @@ class LiveExamPage(QWidget):
             return
         unanswered = len(self.questions) - len(self.answers)
         unsaved = sum(self.saved_answers.get(qid) != value for qid, value in self.answers.items())
-        message = f"B?n c?n {unanswered} c?u ch?a ch?n."
+        message = f"Bạn còn {unanswered} câu chưa chọn."
         if unsaved:
-            message += f" C? {unsaved} l?a ch?n ch?a ???c x?c nh?n l?u. Server s? ch?m theo ??p ?n ?? l?u."
+            message += f" Có {unsaved} lựa chọn chưa được xác nhận lưu. Server sẽ chấm theo đáp án đã lưu."
         if QMessageBox.question(
-            self, "X?c nh?n n?p b?i", f"{message} N?p b?i ngay?",
+            self, "Xác nhận nộp bài", f"{message} Nộp bài ngay?",
             QMessageBox.Yes | QMessageBox.No,
         ) == QMessageBox.Yes and not self._expired and self.submit_button.isEnabled():
             self._send_submission()
@@ -681,21 +681,21 @@ class LiveExamPage(QWidget):
         else:
             self._submit_request = self.service.submit_exam(self.room_id)
         self._update_controls()
-        self.notice.setText("?? h?t gi?. ?ang l?y k?t qu??" if self._expired else "Server ?ang ch?m b?i?")
+        self.notice.setText("Đã hết giờ. Đang lấy kết quả…" if self._expired else "Server đang chấm bài…")
 
     def _tick(self) -> None:
         if self._deadline is None:
             self.countdown.clear()
             return
         remaining = max(0, ceil(self._deadline - monotonic()))
-        self.countdown.setText(f"C?n {remaining // 60:02d}:{remaining % 60:02d}")
+        self.countdown.setText(f"Còn {remaining // 60:02d}:{remaining % 60:02d}")
         if remaining == 0:
             self._expired = True
             self.timer.stop()
-            self.submit_button.setText("L?y k?t qu?")
+            self.submit_button.setText("Lấy kết quả")
             self._update_controls()
             if self._pending_saves:
-                self.notice.setText("?? h?t gi?. ?ang ch? ph?n h?i l?u ??p ?n?")
+                self.notice.setText("Đã hết giờ. Đang chờ phản hồi lưu đáp án…")
             else:
                 self._send_submission()
 
@@ -705,7 +705,7 @@ class LiveExamPage(QWidget):
         try:
             data = _wire_data(response)
             if request_id in self._pending_saves and data.get("saved") is not True:
-                raise ValueError("Server ch?a x?c nh?n l?u ??p ?n.")
+                raise ValueError("Server chưa xác nhận lưu đáp án.")
         except ValueError as error:
             self._on_failure(request_id, str(error))
             return
@@ -717,17 +717,17 @@ class LiveExamPage(QWidget):
             if self._expired:
                 self._send_submission()
             elif self._pending_saves:
-                self.notice.setText("?ang l?u ??p ?n?")
+                self.notice.setText("Đang lưu đáp án…")
             elif any(self.saved_answers.get(qid) != answer for qid, answer in self.answers.items()):
-                self.notice.setText("M?t s? ??p ?n ch?a ???c x?c nh?n l?u. Ch?n c?u ??nh d?u ! ?? l?u l?i.")
+                self.notice.setText("Một số đáp án chưa được xác nhận lưu. Chọn câu đánh dấu ! để lưu lại.")
             else:
-                self.notice.setText("?? l?u ??p ?n tr?n server.")
+                self.notice.setText("Đã lưu đáp án trên server.")
             return
         self._submit_request = None
         self._finished = True
         self.timer.stop()
         self._update_controls()
-        self.notice.setText("?? n?p b?i.")
+        self.notice.setText("Đã nộp bài.")
         self.submitted.emit(data, self.mode == "practice", self.room_id)
 
     def _on_failure(self, request_id: str, message: str) -> None:
@@ -735,13 +735,13 @@ class LiveExamPage(QWidget):
         if pending is not None:
             self._update_answer_marker(pending[0])
             self._update_controls()
-            self.notice.setText(f"Kh?ng th? l?u ??p ?n: {message}")
+            self.notice.setText(f"Không thể lưu đáp án: {message}")
             if self._expired:
                 self._send_submission()
         elif request_id == self._submit_request:
             self._submit_request = None
             self._update_controls()
-            self.notice.setText(f"Kh?ng th? l?y k?t qu?: {message}" if self._expired else f"Kh?ng th? n?p b?i: {message}")
+            self.notice.setText(f"Không thể lấy kết quả: {message}" if self._expired else f"Không thể nộp bài: {message}")
 
     def stop(self) -> None:
         self.timer.stop()
@@ -781,7 +781,17 @@ class LiveLobbyDialog(QDialog):
         root.addWidget(buttons)
         self.service.request_succeeded.connect(self._on_success)
         self.service.request_failed.connect(self._on_failure)
+        self.service.event_received.connect(self._on_event)
         self.load_data(data)
+
+    def _on_event(self, event: object) -> None:
+        if not self.isVisible() or not isinstance(event, dict):
+            return
+        data = event.get("data")
+        if not isinstance(data, dict) or data.get("room_id") != self.room_id:
+            return
+        if event.get("type") in ("EVENT_PARTICIPANT_JOINED", "EVENT_ROOM_STARTED", "EVENT_ROOM_ENDED"):
+            self.refresh()
 
     def load_data(self, data: dict[str, Any]) -> None:
         room = data.get("room") if isinstance(data.get("room"), dict) else {}
@@ -831,9 +841,11 @@ class LiveLobbyDialog(QDialog):
 
 class LiveResultPage(QWidget):
     rooms_requested = Signal()
+    practice_requested = Signal()
 
     def __init__(self) -> None:
         super().__init__()
+        self._practice_result = False
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 8, 8, 8)
         self.title = QLabel("Kết quả")
@@ -856,23 +868,55 @@ class LiveResultPage(QWidget):
         self.review.horizontalHeader().setStretchLastSection(True)
         root.addWidget(self.review, 1)
         footer = QHBoxLayout()
-        rooms = SecondaryButton("← Phòng thi")
-        rooms.clicked.connect(self.rooms_requested)
-        footer.addWidget(rooms)
+        self.back_button = SecondaryButton("← Phòng thi")
+        self.back_button.clicked.connect(self._go_back)
+        footer.addWidget(self.back_button)
         footer.addStretch()
         root.addLayout(footer)
 
     def show_submission(self, data: dict[str, Any], *, practice: bool) -> None:
+        self._practice_result = practice
         self.title.setText("Kết quả luyện tập" if practice else "Đã nộp bài thi")
+        self.back_button.setText("← Luyện tập" if practice else "← Phòng thi")
         self.summary.setText(
             f"Điểm: {_safe_float(data.get('score')):.2f}/10 · "
             f"Đúng {_safe_int(data.get('correct_count'))}/{_safe_int(data.get('total'))} · "
             f"Trạng thái {data.get('state', '')}."
         )
-        self.results.setRowCount(0)
-        self.review.setRowCount(0)
+        if not practice:
+            self.results.setRowCount(0)
+            self.review.setRowCount(0)
+            return
+
+        self.results.setRowCount(1)
+        summary_cells = [
+            "1", str(data.get("username", "Bạn")), str(data.get("state", "")),
+            str(data.get("correct_count", "")), str(data.get("total", "")),
+            f"{_safe_float(data.get('score')):.2f}", str(data.get("submitted_at") or "—"),
+        ]
+        for column, text in enumerate(summary_cells):
+            self.results.setItem(0, column, QTableWidgetItem(text))
+
+        raw_review = data.get("review")
+        review = raw_review if isinstance(raw_review, list) else []
+        self.review.setRowCount(len(review))
+        for row, value in enumerate(review):
+            if not isinstance(value, dict):
+                continue
+            cells = [
+                str(value.get("position", "")), str(value.get("content", "")),
+                str(value.get("selected_answer") or "Chưa chọn"),
+                str(value.get("correct_answer") or ""),
+                "Đúng" if value.get("is_correct") else "Sai/chưa làm",
+            ]
+            for column, text in enumerate(cells):
+                self.review.setItem(row, column, QTableWidgetItem(text))
+        self.results.resizeColumnsToContents()
+        self.review.resizeColumnsToContents()
 
     def show_room_results(self, data: dict[str, Any]) -> None:
+        self._practice_result = False
+        self.back_button.setText("← Phòng thi")
         room = data.get("room") if isinstance(data.get("room"), dict) else {}
         self.title.setText(f"Kết quả · {room.get('name', '')}")
         scope = str(data.get("scope", "participant"))
@@ -915,6 +959,8 @@ class LiveResultPage(QWidget):
             self.summary.setText(self.summary.text() + " Dữ liệu dài đã được phân trang/rút gọn để bảo vệ giới hạn giao thức.")
 
     def show_leaderboard(self, data: dict[str, Any]) -> None:
+        self._practice_result = False
+        self.back_button.setText("← Phòng thi")
         self.title.setText(f"Bảng xếp hạng · {data.get('room_name', '')}")
         self.summary.setText("Bảng xếp hạng chỉ công bố sau khi phòng đã kết thúc.")
         raw_entries = data.get("entries")
@@ -932,6 +978,12 @@ class LiveResultPage(QWidget):
                 self.results.setItem(row, column, QTableWidgetItem(text))
         self.review.setRowCount(0)
         self.results.resizeColumnsToContents()
+
+    def _go_back(self) -> None:
+        if self._practice_result:
+            self.practice_requested.emit()
+        else:
+            self.rooms_requested.emit()
 
 
 class LiveHistoryPage(QWidget):
@@ -1080,6 +1132,10 @@ class LiveProfilePage(QWidget):
         form.addRow("Mật khẩu hiện tại", self.current_password)
         form.addRow("Mật khẩu mới", self.new_password)
         root.addWidget(card)
+        self.achievements = QLabel("Đang tải thành tích…")
+        self.achievements.setWordWrap(True)
+        root.addWidget(QLabel("Thành tích", objectName="sectionTitle"))
+        root.addWidget(self.achievements)
         self.notice = QLabel()
         self.notice.setObjectName("subtle")
         root.addWidget(self.notice)
@@ -1097,7 +1153,10 @@ class LiveProfilePage(QWidget):
         self.service.request_failed.connect(self._on_failure)
 
     def refresh(self) -> None:
+        self._pending = {key: value for key, value in self._pending.items() if value not in ("profile", "stats")}
         self._pending[self.service.get_my_profile()] = "profile"
+        self._pending[self.service.get_my_stats()] = "stats"
+        self.achievements.setText("Đang tải thành tích…")
         self.notice.setText("Đang tải hồ sơ…")
 
     def _save(self) -> None:
@@ -1124,6 +1183,18 @@ class LiveProfilePage(QWidget):
             return
         try:
             data = _wire_data(response)
+            if action == "stats":
+                attempts = data.get("attempts")
+                streak = data.get("streak_days")
+                if type(attempts) is not int or attempts < 0 or type(streak) is not int or streak < 0:
+                    raise ValueError("Server trả về thành tích không hợp lệ.")
+                badges = []
+                if attempts >= 5:
+                    badges.append("Hoàn thành 5 bài")
+                if streak >= 5:
+                    badges.append("Học 5 ngày liên tiếp")
+                self.achievements.setText(" • ".join(badges) if badges else "Chưa có thành tích. Hoàn thành 5 bài để nhận thành tích đầu tiên.")
+                return
             raw_user = data.get("user")
             if not isinstance(raw_user, dict):
                 raise ValueError("Server trả về hồ sơ không hợp lệ.")
@@ -1137,10 +1208,16 @@ class LiveProfilePage(QWidget):
                 self.profile_updated.emit(raw_user)
             self.notice.setText("Hồ sơ đã được đồng bộ với server.")
         except ValueError as error:
-            self.notice.setText(str(error))
+            if action == "stats":
+                self.achievements.setText(str(error))
+            else:
+                self.notice.setText(str(error))
 
     def _on_failure(self, request_id: str, message: str) -> None:
-        if self._pending.pop(request_id, None) is not None:
+        action = self._pending.pop(request_id, None)
+        if action == "stats":
+            self.achievements.setText(f"Không thể tải thành tích: {message}")
+        elif action is not None:
             self.notice.setText(f"Không thể cập nhật hồ sơ: {message}")
 
 
@@ -1163,6 +1240,30 @@ class LiveMainWindow(QMainWindow):
         self.root.addWidget(self.auth)
         self.service.request_succeeded.connect(self._on_main_success)
         self.service.request_failed.connect(self._on_main_failure)
+        self.service.event_received.connect(self._on_event)
+
+    def _on_event(self, event: object) -> None:
+        if self.user is None or not isinstance(event, dict):
+            return
+        data = event.get("data")
+        if not isinstance(data, dict) or not isinstance(data.get("room_id"), int):
+            return
+        kind = event.get("type")
+        messages = {
+            "EVENT_PARTICIPANT_JOINED": "Có thí sinh mới tham gia phòng.",
+            "EVENT_ROOM_STARTED": "Phòng thi đã bắt đầu.",
+            "EVENT_ROOM_ENDED": "Phòng thi đã kết thúc.",
+            "EVENT_EXAM_AUTO_SUBMITTED": "Bài thi của bạn đã được tự động nộp.",
+        }
+        if kind not in messages:
+            return
+        show_toast(self, messages[kind])
+        if (kind == "EVENT_EXAM_AUTO_SUBMITTED" and self.pages.currentWidget() is self.exam
+                and self.exam.mode == "room" and self.exam.room_id == data["room_id"]):
+            self.exam.stop()
+            self.exam.notice.setText("Hết giờ. Server đã tự động nộp bài của bạn.")
+        if self.pages.currentWidget() is self.rooms:
+            self.rooms.refresh()
 
     def _on_authenticated(self, user: LiveUser) -> None:
         self.user = user
@@ -1220,6 +1321,7 @@ class LiveMainWindow(QMainWindow):
             lambda: self.show_page("practice" if self.exam.mode == "practice" else "rooms")
         )
         self.result.rooms_requested.connect(lambda: self.show_page("rooms"))
+        self.result.practice_requested.connect(lambda: self.show_page("practice"))
         self.profile.profile_updated.connect(self._on_profile_updated)
         self.show_page("dashboard")
 
@@ -1341,7 +1443,9 @@ class LiveMainWindow(QMainWindow):
                 self.result.show_leaderboard(data)
                 self.show_page("result")
             elif action == "lobby":
-                LiveLobbyDialog(self.service, data, self).exec()
+                dialog = LiveLobbyDialog(self.service, data, self)
+                dialog.exec()
+                dialog.deleteLater()
         except ValueError as error:
             QMessageBox.warning(self, "Dữ liệu không hợp lệ", str(error))
 

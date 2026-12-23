@@ -1,65 +1,41 @@
 CC := gcc
-CFLAGS := -std=c99 -Wall -Wextra -Werror -pedantic -O2 -pthread -Iinclude
+CFLAGS := -std=c99 -Wall -Wextra -Werror -pedantic -O2 -pthread
 LDFLAGS := -pthread
-
 PORT ?= 5050
-BUILD_DIR := build
-EXE :=
+PYTHON ?= python3
 ifeq ($(OS),Windows_NT)
 EXE := .exe
-CFLAGS += -isystem C:/msys64/mingw64/include
-LDFLAGS += -LC:/msys64/mingw64/lib -Wl,-Bstatic -lsqlite3 -lcrypto -Wl,-Bdynamic -lws2_32 -lcrypt32
-PYTHON ?= python
-RUN_SERVER = ./$(TARGET) $(PORT)
+PYTHON := python
+LDFLAGS += -lws2_32
+CLIENT_LIB := ../client/native/kuizuhub_transport.dll
+CLIENT_FLAGS := -shared -lws2_32
 else
-CFLAGS += -D_POSIX_C_SOURCE=200809L
-LDFLAGS += -lsqlite3 -lcrypto
-PYTHON ?= python3
-RUN_SERVER = ./$(TARGET) $(PORT)
+EXE :=
+CLIENT_LIB := ../client/native/libkuizuhub_transport.so
+CLIENT_FLAGS := -shared -fPIC
 endif
-
-MAKE_BUILD_DIR = $(PYTHON) -c "import pathlib; pathlib.Path('$(BUILD_DIR)').mkdir(parents=True, exist_ok=True)"
-REMOVE_BUILD_DIR = $(PYTHON) -c "import shutil; shutil.rmtree('$(BUILD_DIR)', ignore_errors=True)"
-
-TARGET := $(BUILD_DIR)/kuizuhub-server$(EXE)
-SOURCES := src/main.c \
-           src/core/db.c \
-           src/core/server_socket.c \
-           src/protocol/ndjson.c \
-           src/auth/auth.c \
-           src/question/question.c \
-           src/history/history.c \
-           src/log/logger.c \
-           src/room/room.c \
-           src/practice/practice.c
-HEADERS := include/config.h \
-           include/db.h \
-           include/log.h \
-           include/protocol.h \
-           include/auth.h \
-           include/room.h \
-           include/practice.h \
-           include/question.h \
-           include/history.h \
-           include/server_socket.h
+TARGET := build/kuizuhub-server$(EXE)
 
 .DEFAULT_GOAL := all
+all: $(TARGET) $(CLIENT_LIB)
 
-all: $(TARGET)
+build:
+	$(PYTHON) -c "import pathlib; pathlib.Path('build').mkdir(exist_ok=True)"
 
-$(BUILD_DIR):
-	$(MAKE_BUILD_DIR)
+$(TARGET): src/gateway.c | build
+	$(CC) $(CFLAGS) $< -o $@ $(LDFLAGS)
 
-$(TARGET): $(SOURCES) $(HEADERS) | $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(SOURCES) -o $@ $(LDFLAGS)
+$(CLIENT_LIB): ../client/native/transport.c
+	$(CC) $(CFLAGS) $< -o $@ $(CLIENT_FLAGS)
 
-run: $(TARGET)
-	$(RUN_SERVER)
+run: all
+	./$(TARGET) $(PORT)
 
-test: $(TARGET)
+test: all
 	$(PYTHON) -m unittest discover -s tests -p "test_*.py" -v
 
 clean:
-	$(REMOVE_BUILD_DIR)
+	$(PYTHON) -c "import shutil; shutil.rmtree('build', ignore_errors=True)"
+	$(PYTHON) -c "from pathlib import Path; Path('$(CLIENT_LIB)').unlink(missing_ok=True)"
 
 .PHONY: all run test clean

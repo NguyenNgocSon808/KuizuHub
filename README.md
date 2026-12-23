@@ -1,58 +1,25 @@
-# KuizuHub – Online Exam TCP
+# KuizuHub — Online Exam TCP
 
-KuizuHub là hệ thống thi trực tuyến dùng giao thức TCP/NDJSON: C99 + SQLite ở server và PySide6 ở desktop client. Toàn bộ màn hình đang dùng API server thật; dữ liệu mock chỉ còn là tài sản cũ, không nằm trên luồng chạy chính.
-
-## Phạm vi đã hoàn thiện
-
-- **Chặng 0–1:** khung TCP, đăng ký/đăng nhập, phân quyền và ngân hàng câu hỏi.
-- **Chặng 2:** tạo/join/start phòng, sảnh chờ, đề thi được snapshot, autosave, đồng hồ theo server, nộp bài và xem kết quả sau khi phòng kết thúc; cùng gói **Reliability & Security** (Rate Limiting cho `LOGIN`, khôi phục bài thi khi mất kết nối `GET_MY_ACTIVE_EXAM`, timeout nhàn rỗi `SO_RCVTIMEO` cấu hình qua `KUIZUHUB_IDLE_TIMEOUT_SEC`).
-- **Chặng 3:** luyện tập, lịch sử, thống kê theo chủ đề/độ khó, streak, leaderboard, hồ sơ cá nhân và nhập/xuất CSV câu hỏi.
-- **Chặng 4 (đóng gói cốt lõi):** migration có thể lặp lại, seed/reset demo, kiểm thử backend và client, kịch bản demo.
+KuizuHub là ứng dụng thi trắc nghiệm desktop PySide6 dùng TCP/NDJSON. **C đảm nhiệm toàn bộ lập trình mạng**: server mở cổng, phục vụ nhiều client đồng thời, quản lý kết nối, timeout và truyền nhận bản tin; client kết nối, nhận/gửi và kết nối lại qua thư viện C. Backend Python xử lý JSON, tài khoản, phân quyền, phòng thi, chấm điểm, luyện tập, thống kê, timer và SQLite. Xem [sơ đồ kiến trúc](docs/architecture.md), [giao thức](docs/protocol.md) và [schema](docs/database.md).
 
 ## Yêu cầu
 
-- Windows: Python 3.12+, MSYS2/MinGW-w64 có `gcc`, `make`, SQLite3 và OpenSSL.
-- Ubuntu 24.04: `build-essential`, `libsqlite3-dev`, `libssl-dev`, `python3`, `python3-venv`.
+- Ubuntu 24.04: `build-essential`, `python3`, `python3-venv`. Phần C không cần thư viện SQLite/OpenSSL.
+- Windows: Python 3.12+, MinGW-w64 có `gcc` và `mingw32-make`. Thư viện C dùng Winsock; Python dùng `sqlite3` và `hashlib` chuẩn.
+- GUI: cài `requirements.txt` trong môi trường ảo.
 
-Trên Ubuntu, cài một lần bằng:
+## Chạy
+
+### Ubuntu
 
 ```bash
 sudo apt update
-sudo apt install -y build-essential libsqlite3-dev libssl-dev python3 python3-venv
-```
-
-## Chạy nhanh
-
-### Windows PowerShell
-
-Từ thư mục gốc dự án, mở terminal cho server.
-
-```powershell
-if (-not (Test-Path server/data/exam.db)) { python scripts/seed_db.py }
-mingw32-make run
-```
-
-Giữ terminal server mở. Trong một terminal khác ở thư mục gốc, tạo môi trường
-client và cài thư viện một lần. Dùng Python 3.13 đã cài qua Python Launcher.
-
-```powershell
-py -3.13 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe main.py
-```
-
-Từ lần sau, chạy `mingw32-make run` ở terminal server và
-`.\.venv\Scripts\python.exe main.py` ở terminal client.
-
-### Ubuntu/macOS
-
-```bash
-bash scripts/reset_demo.sh  # chỉ chạy khi server đang dừng
+sudo apt install -y build-essential python3 python3-venv
 make
 make run
 ```
 
-Mở terminal khác:
+Mở terminal khác tại gốc dự án:
 
 ```bash
 python3 -m venv .venv
@@ -61,46 +28,49 @@ pip install -r requirements.txt
 python3 main.py
 ```
 
-Server mặc định bind `0.0.0.0:5050`; client mặc định kết nối `127.0.0.1:5050`. Có thể đổi địa chỉ client qua `KUIZUHUB_HOST` và `KUIZUHUB_PORT` trước khi chạy. Tạo tài khoản `HOST`, `STUDENT` và `ADMIN` trực tiếp ở màn đăng ký để demo các vai trò.
+### Windows PowerShell
+
+Tại thư mục gốc dự án, mở terminal thứ nhất để build và chạy server:
+
+```powershell
+mingw32-make
+mingw32-make run
+```
+
+Mở terminal khác:
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe main.py
+```
+
+Để có sẵn câu hỏi mẫu, khi chưa có `server/data/exam.db`, chạy `python scripts/seed_db.py` trước khi khởi động server. Lệnh này từ chối ghi đè database đã tồn tại.
+
+`make run` khởi động C gateway cùng Python worker. Server mặc định bind `0.0.0.0:5050`; GUI mặc định dùng `127.0.0.1:5050`. Đặt `KUIZUHUB_HOST`/`KUIZUHUB_PORT` cho client LAN. Đặt `KUIZUHUB_DB_PATH` cho server nếu cần DB khác; đường dẫn được giải quyết độc lập với thư mục gọi lệnh. Khi thiếu DB, backend tự áp dụng migration 001–005; khi đã có dữ liệu, migration chỉ chạy phần còn thiếu.
+
+Đăng ký tài khoản HOST, STUDENT, ADMIN trong GUI. Nếu đã seed dữ liệu demo, có thể dùng `admin`, `sinhvien`, `chuphong` với mật khẩu `12345678`. Không chạy lệnh reset trên DB có dữ liệu cần giữ.
 
 ## Kiểm thử
 
-```powershell
-mingw32-make test
-.\.venv\Scripts\python.exe -m pytest client/tests -q
-```
-
-Trên Unix chạy `make test` và `python -m pytest client/tests -q` trong môi trường ảo đã cài thư viện. Bộ kiểm thử server bao gồm framing, auth/session, ngân hàng câu hỏi, phòng thi, luyện tập, analytics và gói Reliability (`server/tests/test_phase2_reliability.py`: rate limiting, phân quyền chủ phòng, reconnect `GET_MY_ACTIVE_EXAM`, stress test 15 client đồng thời và idle socket timeout). Kế hoạch test và luồng trình diễn nằm tại [docs/test-plan.md](docs/test-plan.md) và [docs/demo-script.md](docs/demo-script.md).
-
-## Reset dữ liệu demo
-
-Chỉ dùng khi server đã dừng. Lệnh này xóa cơ sở dữ liệu runtime và tạo lại schema/seed.
-
-```powershell
-.\scripts\reset_demo.ps1
-```
-
 ```bash
-bash scripts/reset_demo.sh
+make test
+python3 -m pytest client/tests -q
 ```
 
-## Cấu trúc chính
+Trên Windows dùng `mingw32-make test` và `.\.venv\Scripts\python.exe -m pytest client/tests -q`. Có thể kiểm tra đường TCP thật bằng `python3 client/ping_client.py`. Bộ test server gồm framing, auth/session, câu hỏi, phòng thi, reconnect, timer, practice và analytics; test client gọi thư viện C thật.
 
-```text
-server/                 server C11, SQLite, migration và test tích hợp
-client/                 desktop client PySide6
-docs/protocol.md        hợp đồng TCP/NDJSON
-docs/database.md        schema, snapshot và migration
-docs/test-plan.md       checklist kiểm thử
-docs/demo-script.md     kịch bản demo
-scripts/                seed và reset dữ liệu demo
-```
+## Thư mục
 
-Xem [client/README.md](client/README.md) để biết phạm vi giao diện, và [docs/protocol.md](docs/protocol.md) để tích hợp một client TCP khác.
+| Đường dẫn | Vai trò |
+|---|---|
+| `server/src/gateway.c` | Server TCP/NDJSON C |
+| `server/backend/app.py` | Dispatcher request và các tiện ích chung |
+| `server/backend/{auth,questions,rooms,practice,history,database}.py` | Nghiệp vụ Python, migration và SQLite |
+| `server/backend/worker.py` | IPC và timer hết hạn |
+| `client/native/transport.c` | Client TCP/NDJSON C, build thành `.so`/`.dll` |
+| `client/app/services/network_client.py` | Wrapper `ctypes`, JSON và `request_id` |
+| `server/migrations/` | Schema 001–005 |
+| `docs/` | Giao thức, kiến trúc, DB và test |
 
-admin: admin
-       12345678
-student: sinhvien
-        12345678
-chủ phòng: chuphong 
-          12345678
+Các handler C cũ đã được gỡ khỏi cây mã; có thể xem lại trong lịch sử Git. Xem [client/README.md](client/README.md) cho màn hình GUI và [docs/test-plan.md](docs/test-plan.md) cho checklist demo.
