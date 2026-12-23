@@ -127,6 +127,9 @@ EXPORT int kz_exchange(void *handle, const unsigned char *request, size_t reques
     if (!client || !request || !output || !output_size || request_size == 0 || request_size > MAX_REQUEST || request[request_size-1] != '\n') return -1;
     while (sent < request_size) {
         int n = send(client->socket_fd, (const char *)request + sent, (int)(request_size - sent), SEND_FLAGS);
+#ifndef _WIN32
+        if (n < 0 && errno == EINTR) continue;
+#endif
         if (n <= 0) return -2;
         sent += (size_t)n;
     }
@@ -143,6 +146,9 @@ EXPORT int kz_exchange(void *handle, const unsigned char *request, size_t reques
         if (client->used >= MAX_RESPONSE) return -3;
         int n = recv(client->socket_fd, (char *)client->received + client->used,
                      (int)((MAX_RESPONSE - client->used) > 65536U ? 65536U : (MAX_RESPONSE - client->used)), 0);
+#ifndef _WIN32
+        if (n < 0 && errno == EINTR) continue;
+#endif
         if (n <= 0) return -2;
         client->used += (size_t)n;
     }
@@ -154,6 +160,9 @@ EXPORT int kz_send(void *handle, const unsigned char *request, size_t size) {
     if (!client || !request || size == 0 || size > MAX_REQUEST || request[size - 1] != '\n') return -1;
     while (sent < size) {
         int n = send(client->socket_fd, (const char *)request + sent, (int)(size - sent), SEND_FLAGS);
+#ifndef _WIN32
+        if (n < 0 && errno == EINTR) continue;
+#endif
         if (n <= 0) return -2;
         sent += (size_t)n;
     }
@@ -183,9 +192,15 @@ EXPORT int kz_receive(void *handle, unsigned char *output, size_t capacity,
         FD_ZERO(&readable); FD_SET(client->socket_fd, &readable);
         int ready = select((int)client->socket_fd + 1, &readable, NULL, NULL, &timeout);
         if (ready == 0) return 1;
+#ifndef _WIN32
+        if (ready < 0 && errno == EINTR) continue;
+#endif
         if (ready < 0) return -2;
         int n = recv(client->socket_fd, (char *)client->received + client->used,
                      (int)((MAX_RESPONSE - client->used) > 65536U ? 65536U : (MAX_RESPONSE - client->used)), 0);
+#ifndef _WIN32
+        if (n < 0 && errno == EINTR) continue;
+#endif
         if (n <= 0) return -2;
         client->used += (size_t)n;
         timeout_ms = 0;

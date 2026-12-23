@@ -34,7 +34,7 @@ class AuthMixin:
             if now - start < 60 and count >= limit:
                 self.log(None, "LOGIN_RATE_LIMITED", "user", username)
                 fail("UNAUTHORIZED", "Too many failed login attempts. Try again later")
-        row = self.one("SELECT id,username,password_hash,role FROM users WHERE username=?", (username,))
+        row = self.one("SELECT id,username,password_hash,role,COALESCE(NULLIF(display_name,''),username) AS display_name FROM users WHERE username=?", (username,))
         if not row or not verify_password(password, row["password_hash"]):
             for key in ("ip:" + peer_ip, "user:" + username):
                 count, start = self.failures.get(key, (0, now))
@@ -47,7 +47,7 @@ class AuthMixin:
         self.db.execute("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,datetime('now','+24 hours'))", (hashed, row["id"]))
         expires = self.one("SELECT expires_at FROM sessions WHERE token_hash=?", (hashed,))[0]
         self.log(row["id"], "LOGIN_SUCCESS", "session", row["id"])
-        return {"token": token, "expires_at": expires, "user": {"id": row["id"], "username": username, "role": row["role"]}}
+        return {"token": token, "expires_at": expires, "user": {"id": row["id"], "username": username, "display_name": row["display_name"], "role": row["role"]}}
 
     def logout(self, user, p, token):
         self.db.execute("UPDATE sessions SET revoked_at=CURRENT_TIMESTAMP WHERE token_hash=?", (hashlib.sha256(token.encode()).hexdigest(),))
@@ -62,8 +62,10 @@ class AuthMixin:
         changing_password = "current_password" in p or "new_password" in p
         if name is None and not changing_password:
             fail("BAD_REQUEST", "At least one profile change is required")
-        if name is not None and (not isinstance(name, str) or not name.strip() or len(name.encode()) > 96):
-            fail("BAD_REQUEST", "display_name must contain 1 to 96 non-blank characters")
+        if name is not None:
+            if not isinstance(name, str) or not name.strip() or len(name.strip().encode()) > 96:
+                fail("BAD_REQUEST", "display_name must contain 1 to 96 non-blank characters")
+            name = name.strip()
         if changing_password:
             current, new = p.get("current_password"), p.get("new_password")
             if not isinstance(current, str) or not isinstance(new, str) or not 8 <= len(new.encode()) <= 128:

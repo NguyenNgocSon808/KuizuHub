@@ -167,6 +167,9 @@ static int start_child(void) {
 static int send_all(net_socket fd, const char *data, size_t length) {
     while (length) {
         int n = send(fd, data, (int)(length > 65536U ? 65536U : length), 0);
+#ifndef _WIN32
+        if (n < 0 && errno == EINTR) continue;
+#endif
         if (n <= 0) return -1;
         data += n; length -= (size_t)n;
     }
@@ -279,6 +282,9 @@ static void *serve_client(void *arg) {
 #endif
     while (running) {
         int n = recv(client->fd, chunk, sizeof(chunk), 0);
+#ifndef _WIN32
+        if (n < 0 && errno == EINTR) continue;
+#endif
         if (n <= 0) break;
         for (int i = 0; i < n; ++i) {
             if (chunk[i] == '\n') {
